@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+
+<html lang="tr">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>EMIN AI TRADING</title>
+
+<style>
+
+*{box-sizing:border-box}
+
+body{margin:0;background:#080d0b;color:#e8f5ed;font-family:Arial,sans-serif}
+
+header{padding:22px;background:#101b15;border-bottom:1px solid #21432d}
+
+h1{color:#39e879;margin:0;font-size:25px}
+
+header p{color:#9bb5a3;margin-bottom:0}
+
+.badge{display:inline-block;margin-top:10px;padding:4px 10px;border:1px solid #39e879;border-radius:20px;color:#39e879;font-size:12px;letter-spacing:.5px}
+
+main{padding:16px;max-width:1000px;margin:auto}
+
+.panel{background:#111c16;border:1px solid #244832;border-radius:12px;padding:17px;margin-bottom:15px}
+
+.card{background:#0c1510;border:1px solid #1f3b29;border-radius:10px;padding:14px}
+
+h2{font-size:18px;color:#39e879;margin-top:0}
+
+h3{font-size:16px;color:#e8f5ed;margin:0 0 6px}
+
+.coins{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:14px}
+
+.price{font-size:23px;font-weight:bold;margin:10px 0 4px}
+
+.chg{font-size:14px;font-weight:bold}
+
+.green{color:#39e879}
+
+.red{color:#ff6262}
+
+.muted{color:#91a99a}
+
+select,button{padding:12px;background:#17271d;color:white;border:1px solid #39e879;border-radius:7px}
+
+button{cursor:pointer}
+
+button:disabled{opacity:.5;cursor:wait}
+
+table{width:100%;border-collapse:collapse}
+
+td,th{text-align:left;padding:10px;border-bottom:1px solid #263d2e}
+
+th{color:#9bb5a3;font-weight:normal;font-size:13px}
+
+.scroll{overflow-x:auto}
+
+.compact td,.compact th{padding:7px 8px;font-size:13px;white-space:nowrap}
+
+.num{text-align:right}
+
+.signal{font-size:24px;font-weight:bold;margin:12px 0}
+
+.tag{display:inline-block;padding:3px 8px;border-radius:5px;font-weight:bold;font-size:12px}
+
+.tag.buy{background:#123a22;color:#39e879}
+
+.tag.sell{background:#3a1414;color:#ff6262}
+
+.tag.neutral{background:#1c2a22;color:#c9d8ce}
+
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#777;margin-right:6px;vertical-align:middle}
+
+.dot.on{background:#39e879;box-shadow:0 0 6px #39e879}
+
+.dot.off{background:#ff6262}
+
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:10px 0}
+
+.stat{background:#0c1510;border:1px solid #1f3b29;border-radius:9px;padding:10px;text-align:center}
+
+.stat b{display:block;font-size:20px;margin-top:4px}
+
+.ai{white-space:pre-wrap;line-height:1.55;background:#0c1510;border:1px solid #1f3b29;border-radius:10px;padding:14px;margin:12px 0}
+
+.note{font-size:12px;color:#91a99a;margin-top:8px}
+
+tr.fresh{animation:flash 2s ease-out}
+
+@keyframes flash{from{background:#1d4a2c}to{background:transparent}}
+
+small{color:#91a99a}
+
+footer{text-align:center;color:#718879;padding:20px}
+
+@media(max-width:700px){.cards{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
+
+@media(max-width:450px){.coins{grid-template-columns:1fr}}
+
+</style>
+
+</head>
+
+<body>
+
+<header>
+
+<h1>EMIN AI TRADING</h1>
+
+<p>Intelligent Market Analysis System</p>
+
+<span class="badge">YALNIZCA ANALİZ — EMİR GÖNDERİLMEZ</span>
+
+</header>
+
+<main>
+
+<div class="panel">
+
+<h2>CANLI KRİPTO PİYASASI</h2>
+
+<div class="coins">
+
+<div>BTC / USDT<div class="price" id="BTC">Yükleniyor...</div><span class="chg" id="BTC-chg"></span></div>
+
+<div>ETH / USDT<div class="price" id="ETH">Yükleniyor...</div><span class="chg" id="ETH-chg"></span></div>
+
+<div>XRP / USDT<div class="price" id="XRP">Yükleniyor...</div><span class="chg" id="XRP-chg"></span></div>
+
+<div>SOL / USDT<div class="price" id="SOL">Yükleniyor...</div><span class="chg" id="SOL-chg"></span></div>
+
+</div>
+
+<p><small id="updated">Piyasa verisi bekleniyor...</small></p>
+
+</div>
+
+<div class="panel">
+
+<h2>AI SİNYAL MERKEZİ</h2>
+
+<div class="row">
+
+<label for="timeframe">Zaman dilimi: </label>
+
+<select id="timeframe">
+
+<option value="15m">15 Dakika</option>
+
+<option value="1h">1 Saat</option>
+
+</select>
+
+<button id="analyzeBtn">ANALİZ ET</button>
+
+</div>
+
+<div class="note" id="signalNote">Sinyaller yalnızca kapanmış mumlarla hesaplanır (EMA 50/200, MACD 12/26/9, Wilder RSI 14, hacim, ATR 14).</div>
+
+<div id="signals">Analiz bekleniyor...</div>
+
+</div>
+
+<div class="panel">
+
+<h2>BALİNA TAKİBİ — CANLI BÜYÜK İŞLEMLER</h2>
+
+<div class="row">
+
+<span><span class="dot" id="wsDot"></span><span id="wsStatus">Bağlanıyor...</span></span>
+
+<select id="whaleFilter" aria-label="Coin filtresi">
+
+<option value="ALL">Tüm coinler</option>
+
+<option>BTC</option><option>ETH</option><option>XRP</option><option>SOL</option>
+
+</select>
+
+</div>
+
+<div class="note">Eşikler (tek alıcı/satıcı emri): BTC ≥ $500K · ETH ≥ $250K · XRP ≥ $100K · SOL ≥ $100K. ALIM = piyasa alıcısı, SATIŞ = piyasa satıcısı (Binance spot).</div>
+
+<div class="scroll"><table class="compact">
+
+<thead><tr><th>Saat</th><th>Coin</th><th>Yön</th><th class="num">Miktar</th><th class="num">Tutar</th><th class="num">Fiyat</th></tr></thead>
+
+<tbody id="whaleRows"><tr><td colspan="6" class="muted">Balina işlemi bekleniyor...</td></tr></tbody>
+
+</table></div>
+
+<div class="note" id="whaleNote"></div>
+
+</div>
+
+<div class="panel">
+
+<h2>BALİNA BASKISI — 15 DAKİKA / 1 SAAT</h2>
+
+<div class="scroll"><table class="compact">
+
+<thead><tr><th>Coin</th><th>Pencere</th><th class="num">Balina alım</th><th class="num">Balina satış</th><th class="num">Net akış</th><th class="num">Adet (A/S)</th><th class="num">Piyasa alıcı oranı</th><th>Balina sinyali</th></tr></thead>
+
+<tbody id="pressureRows"><tr><td colspan="8" class="muted">Hesaplanıyor...</td></tr></tbody>
+
+</table></div>
+
+<div class="note" id="pressureNote">Balina sinyali: balina net akışı %50 + son kapanan mumun piyasa alıcı oranı %30 + trend (EMA/MACD) %20.</div>
+
+</div>
+
+<div class="panel">
+
+<h2>AI PİYASA YORUMU</h2>
+
+<div class="row">
+
+<button id="aiBtn">YORUM OLUŞTUR</button>
+
+<small id="aiMeta"></small>
+
+</div>
+
+<div class="ai" id="aiText">Henüz yorum yok.</div>
+
+<div class="note">Yorum, sunucudaki güncel teknik sinyaller ve balina akışından üretilir; 15 dakikada bir yenilenebilir. Yatırım tavsiyesi değildir.</div>
+
+</div>
+
+<div class="panel">
+
+<h2>SİNYAL PERFORMANSI</h2>
+
+<div id="perfStats" class="muted">Sinyal geçmişi yükleniyor...</div>
+
+<div class="scroll"><table class="compact">
+
+<thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">Hedef 1</th><th class="num">Hedef 2</th><th>Durum</th><th class="num">R</th></tr></thead>
+
+<tbody id="perfRows"></tbody>
+
+</table></div>
+
+<div class="note">Sunucu her 5 dakikada kapanmış mumları tarar ve LONG/SHORT sinyallerini kaydeder. Puanlama: Stop önce = −1R, Hedef 1 sonra girişe dönüş = +1R, Hedef 2 = +2R, ters sinyal veya süre dolumu = o anki R.</div>
+
+</div>
+
+<div class="panel">
+
+<h2>İŞLEM RİSK YÖNETİMİ</h2>
+
+<table>
+
+<tr><td>Otomatik işlem</td><td class="green">KAPALI</td></tr>
+
+<tr><td>İşlem modu</td><td>Sinyal / Demo</td></tr>
+
+<tr><td>Emir gönderimi</td><td class="green">YOK — yalnızca analiz</td></tr>
+
+<tr><td>Risk kontrolü</td><td>Stop Loss / Take Profit</td></tr>
+
+<tr><td>Stop yöntemi</td><td>15 mum swing ± 0,5 ATR (1–3 ATR arası)</td></tr>
+
+</table>
+
+</div>
+
+<div class="panel">
+
+<h2>ANALİZ GÖSTERGELERİ</h2>
+
+<div class="scroll"><table>
+
+<thead><tr><th>Gösterge</th><th>BTC</th><th>ETH</th><th>XRP</th><th>SOL</th></tr></thead>
+
+<tbody id="indicators">
+
+<tr><td>EMA 50 / 200</td><td colspan="4">Bekleniyor</td></tr>
+
+<tr><td>MACD 12/26/9</td><td colspan="4">Bekleniyor</td></tr>
+
+<tr><td>RSI 14</td><td colspan="4">Bekleniyor</td></tr>
+
+</tbody>
+
+</table></div>
+
+<div class="note" id="indNote"></div>
+
+</div>
+
+</main>
+
+<footer>EMIN AI TRADING © 2026 | Analysis Only</footer>
+
+<script type="module">
+
+import {
+SYMBOLS, TIMEFRAMES, KLINE_LIMIT, parseKlines, closedOnly, analyzeCandles,
+groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
+fmtPrice, fmtUsd
+} from "./js/engine.js";
+
+const symbols=SYMBOLS;
+
+const $=id=>document.getElementById(id);
+
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const timeTR=t=>new Date(t).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+
+const dateTR=t=>new Date(t).toLocaleString("tr-TR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+
+// ---------- Binance REST with Binance Vision fallback ----------
+
+const REST_HOSTS=["https://api.binance.com","https://data-api.binance.vision"];
+
+const REST_NAMES=["Binance","Binance Vision"];
+
+let restIdx=Number(sessionStorage.getItem("emin.rest")||0)%REST_HOSTS.length;
+
+// One lightweight probe decides the host before the first burst of parallel requests.
+let hostProbe=null;
+
+function resolveHost(){
+hostProbe??=(async()=>{
+for(let i=0;i<REST_HOSTS.length;i++){
+const idx=(restIdx+i)%REST_HOSTS.length;
+try{
+const r=await fetch(REST_HOSTS[idx]+"/api/v3/ping",{signal:AbortSignal.timeout(5000)});
+if(r.ok){restIdx=idx;sessionStorage.setItem("emin.rest",String(idx));return}
+}catch(e){}
+}
+})();
+return hostProbe;
+}
+
+async function bn(path){
+await resolveHost();
+let lastErr;
+for(let i=0;i<REST_HOSTS.length;i++){
+const idx=(restIdx+i)%REST_HOSTS.length;
+try{
+const r=await fetch(REST_HOSTS[idx]+path,{signal:AbortSignal.timeout(8000)});
+if(!r.ok)throw Error("HTTP "+r.status);
+const data=await r.json();
+if(idx!==restIdx){restIdx=idx;sessionStorage.setItem("emin.rest",String(idx))}
+return data;
+}catch(e){lastErr=e}
+}
+throw lastErr;
+}
+
+// ---------- Live prices (4 symbols only, 24h change) ----------
+
+const livePrice={};
+
+const SYMBOL_LIST=encodeURIComponent(JSON.stringify(symbols.map(s=>s+"USDT")));
+
+async function loadPrices(){
+try{
+const data=await bn(`/api/v3/ticker/24hr?symbols=${SYMBOL_LIST}`);
+symbols.forEach(s=>{
+const item=data.find(x=>x.symbol===s+"USDT");
+if(!item)return;
+livePrice[s]=Number(item.lastPrice);
+$(s).textContent=fmtPrice(livePrice[s])+" USDT";
+const ch=Number(item.priceChangePercent);
+const el=$(s+"-chg");
+el.textContent=(ch>=0?"▲ +":"▼ ")+ch.toFixed(2)+"% (24s)";
+el.className="chg "+(ch>=0?"green":"red");
+});
+$("updated").textContent="Son güncelleme: "+new Date().toLocaleTimeString("tr-TR")+" · Kaynak: "+REST_NAMES[restIdx];
+}catch(e){
+$("updated").textContent="Piyasa verisi alınamadı.";
+}
+}
+
+function renderLivePrices(){
+symbols.forEach(s=>{if(livePrice[s])$(s).textContent=fmtPrice(livePrice[s])+" USDT"});
+}
+
+// ---------- Technical analysis on closed candles ----------
+
+const analysis={"15m":{},"1h":{}};
+
+const nextRefresh={"15m":0,"1h":0};
+
+let analyzing=false;
+
+async function analyze(symbol,tf){
+const raw=await bn(`/api/v3/klines?symbol=${symbol}USDT&interval=${tf}&limit=${KLINE_LIMIT}`);
+if(!Array.isArray(raw))throw Error("Veri eksik");
+return analyzeCandles(closedOnly(parseKlines(raw)));
+}
+
+async function refreshAnalysis(force=false){
+if(analyzing)return;
+const now=Date.now();
+const due=Object.keys(TIMEFRAMES).filter(tf=>force||now>=nextRefresh[tf]);
+if(!due.length)return;
+analyzing=true;
+$("analyzeBtn").disabled=true;
+if(!Object.keys(analysis[$("timeframe").value]).length)$("signals").textContent="Piyasa analiz ediliyor...";
+try{
+await Promise.all(due.flatMap(tf=>symbols.map(async s=>{
+try{analysis[tf][s]=await analyze(s,tf)}catch(e){analysis[tf][s]={error:true}}
+})));
+for(const tf of due){
+const ok=Object.values(analysis[tf]).filter(a=>!a.error);
+// Next fetch just after the next candle closes; retry sooner if something failed.
+nextRefresh[tf]=ok.length===symbols.length?Math.max(...ok.map(a=>a.candleCloseTime))+TIMEFRAMES[tf]+3000:Date.now()+30000;
+}
+}finally{
+analyzing=false;
+$("analyzeBtn").disabled=false;
+}
+renderSignals();
+renderIndicators();
+renderPressure();
+}
+
+function analyzeAll(){return refreshAnalysis(true)}
+
+window.analyzeAll=analyzeAll;
+
+function signalCard(x,s,tf){
+if(!x||x.error)return `<div class="card">${s}: Veri alınamadı</div>`;
+const color=x.direction==="LONG"?"green":x.direction==="SHORT"?"red":"";
+const lv=x.levels;
+const levels=lv?`
+<tr><td>Stop Loss (ATR)</td><td>${fmtPrice(lv.sl)}</td></tr>
+<tr><td>Hedef 1 (1R)</td><td>${fmtPrice(lv.tp1)}</td></tr>
+<tr><td>Hedef 2 (2R)</td><td>${fmtPrice(lv.tp2)}</td></tr>`
+:`<tr><td colspan="2" class="muted">BEKLE — işlem seviyesi yok</td></tr>`;
+return `<div class="card">
+<h3>${s} / USDT <small>· ${tf}</small></h3>
+<div class="signal ${color}">${x.direction}</div>
+<table class="compact">
+<tr><td>Kapanış (giriş)</td><td>${fmtPrice(x.entry)}</td></tr>
+<tr><td>EMA 50 / 200</td><td>${fmtPrice(x.e50)} / ${fmtPrice(x.e200)}</td></tr>
+<tr><td>RSI 14 (Wilder)</td><td>${x.rsi.toFixed(2)}</td></tr>
+<tr><td>MACD / Sinyal</td><td>${x.macd.line.toPrecision(4)} / ${x.macd.signal.toPrecision(4)}</td></tr>
+<tr><td>ATR 14</td><td>${fmtPrice(x.atr)}</td></tr>
+<tr><td>Hacim kontrolü</td><td>${x.volOK?"Olumlu":"Zayıf"}</td></tr>
+${levels}
+</table>
+<div class="note">Mum kapanışı: ${dateTR(x.candleCloseTime+1)}</div>
+</div>`;
+}
+
+function renderSignals(){
+const tf=$("timeframe").value;
+const box=$("signals");
+if(!Object.keys(analysis[tf]).length){box.textContent="Analiz bekleniyor...";return}
+box.innerHTML=`<div class="cards">${symbols.map(s=>signalCard(analysis[tf][s],s,tf)).join("")}</div>`;
+}
+
+function renderIndicators(){
+const tf=$("timeframe").value;
+const a=analysis[tf];
+const cell=(s,f)=>{const x=a[s];return `<td>${x&&!x.error?f(x):"—"}</td>`};
+const row=(label,f)=>`<tr><td>${label}</td>${symbols.map(s=>cell(s,f)).join("")}</tr>`;
+$("indicators").innerHTML=
+row("EMA 50 / 200",x=>`<span class="${x.e50>x.e200?"green":"red"}">${fmtPrice(x.e50)} / ${fmtPrice(x.e200)}</span>`)+
+row("MACD 12/26/9",x=>`<span class="${x.macd.line>x.macd.signal?"green":"red"}">${x.macd.hist>=0?"+":""}${x.macd.hist.toPrecision(3)}</span>`)+
+row("RSI 14",x=>x.rsi.toFixed(2))+
+row("ATR 14",x=>fmtPrice(x.atr))+
+row("Hacim",x=>x.volOK?"Olumlu":"Zayıf")+
+row("Sinyal",x=>`<b class="${x.direction==="LONG"?"green":x.direction==="SHORT"?"red":""}">${x.direction}</b>`);
+$("indNote").textContent=`Zaman dilimi: ${tf} · kapanmış ${a.BTC?.candles??"—"} mum ile hesaplandı. MACD hücresi histogramı gösterir.`;
+}
+
+// ---------- Whale tracking: server history + browser backfill + live WebSocket ----------
+
+const whales=new Map();
+
+let serverInfo=null;
+
+let liveSince=null;
+
+let backfillFrom=null;
+
+let freshKeys=new Set();
+
+function addWhale(w,fresh=false){
+const k=whaleKey(w);
+if(whales.has(k))return;
+whales.set(k,w);
+if(fresh)freshKeys.add(k);
+}
+
+async function loadWhaleHistory(){
+try{
+const r=await fetch("/api/whales?hours=24",{signal:AbortSignal.timeout(10000)});
+if(!r.ok)throw Error();
+serverInfo=await r.json();
+serverInfo.whales.forEach(w=>addWhale(w));
+}catch(e){serverInfo=null}
+renderWhales();
+}
+
+// Fills the gap between the last server collection (or 15 min ago) and now from REST aggTrades.
+async function backfill(){
+const now=Date.now();
+const serverEnd=serverInfo?.lastRun&&now-serverInfo.lastRun<20*60000?serverInfo.lastRun-60000:0;
+const from=Math.max(serverEnd,now-15*60000);
+backfillFrom=serverEnd?null:from;
+await Promise.all(symbols.map(async s=>{
+try{
+let path=`/api/v3/aggTrades?symbol=${s}USDT&startTime=${from}&limit=1000`;
+const trades=[];
+for(let page=0;page<12;page++){
+const batch=await bn(path);
+if(!Array.isArray(batch)||!batch.length)break;
+trades.push(...batch);
+if(batch.length<1000)break;
+path=`/api/v3/aggTrades?symbol=${s}USDT&fromId=${batch[batch.length-1].a+1}&limit=1000`;
+}
+groupTakerOrders(trades).filter(o=>isWhale(s,o.usd)).forEach(o=>addWhale(toWhale(s,o)));
+}catch(e){}
+}));
+renderWhales();
+renderPressure();
+}
+
+const WS_HOSTS=["wss://data-stream.binance.vision/stream","wss://stream.binance.com:9443/stream"];
+
+let wsIdx=0,wsRetry=0,ws=null;
+
+const pending={};
+
+function flushPending(s){
+const p=pending[s];
+if(!p)return;
+clearTimeout(p.timer);
+pending[s]=null;
+if(isWhale(s,p.usd))addWhale(toWhale(s,p),true);
+}
+
+function connectWS(){
+const streams=symbols.map(s=>s.toLowerCase()+"usdt@aggTrade").join("/");
+setWs("","Bağlanıyor...");
+ws=new WebSocket(`${WS_HOSTS[wsIdx]}?streams=${streams}`);
+ws.onopen=()=>{wsRetry=0;liveSince=liveSince??Date.now();setWs("on","Canlı bağlı · "+(wsIdx===0?"Binance Vision":"Binance"))};
+ws.onmessage=e=>{
+const d=JSON.parse(e.data).data;
+if(!d||!d.s)return;
+const s=d.s.replace("USDT","");
+const price=Number(d.p),qty=Number(d.q),T=Number(d.T),side=d.m?"SELL":"BUY";
+livePrice[s]=price;
+const p=pending[s];
+if(p&&p.T===T&&p.side===side){p.qty+=qty;p.usd+=price*qty;p.lastId=d.a}
+else{flushPending(s);pending[s]={T,side,qty,usd:price*qty,firstId:d.a,lastId:d.a}}
+clearTimeout(pending[s].timer);
+pending[s].timer=setTimeout(()=>flushPending(s),400);
+};
+ws.onclose=()=>{
+setWs("off","Bağlantı koptu, yeniden bağlanıyor...");
+wsRetry++;
+if(wsRetry%2===0)wsIdx=(wsIdx+1)%WS_HOSTS.length;
+setTimeout(connectWS,Math.min(30000,1000*2**Math.min(wsRetry,5)));
+};
+ws.onerror=()=>{try{ws.close()}catch(e){}};
+}
+
+function setWs(cls,text){$("wsDot").className="dot "+cls;$("wsStatus").textContent=text}
+
+function renderWhales(){
+const f=$("whaleFilter").value;
+const list=[...whales.values()].filter(w=>f==="ALL"||w.s===f).sort((a,b)=>b.t-a.t).slice(0,50);
+if(!list.length){
+$("whaleRows").innerHTML=`<tr><td colspan="6" class="muted">Henüz eşik üstü balina işlemi yok.</td></tr>`;
+}else{
+$("whaleRows").innerHTML=list.map(w=>{
+const buy=w.side==="BUY";
+return `<tr class="${freshKeys.has(whaleKey(w))?"fresh":""}">
+<td>${dateTR(w.t)}:${String(new Date(w.t).getSeconds()).padStart(2,"0")}</td>
+<td><b>${esc(w.s)}</b></td>
+<td><span class="tag ${buy?"buy":"sell"}">${buy?"ALIM":"SATIŞ"}</span></td>
+<td class="num">${w.qty.toLocaleString("en-US",{maximumFractionDigits:w.s==="BTC"?3:w.s==="ETH"?2:0})}</td>
+<td class="num"><b>${fmtUsd(w.usd)}</b></td>
+<td class="num">${fmtPrice(w.px)}</td></tr>`}).join("");
+}
+freshKeys.clear();
+const parts=[];
+if(serverInfo?.lastRun)parts.push(`Sunucu kaydı: son 24 saat (son tarama ${timeTR(serverInfo.lastRun)})`);
+else parts.push("Sunucu geçmişi yok (canlı yayın sonrası 5 dakikada bir kaydedilir)");
+if(liveSince)parts.push(`canlı izleme ${timeTR(liveSince)} itibarıyla`);
+parts.push(`toplam ${whales.size} kayıt`);
+$("whaleNote").textContent=parts.join(" · ");
+}
+
+function coverageStart(){
+const c=[];
+if(serverInfo?.coverageFrom&&serverInfo?.lastRun&&Date.now()-serverInfo.lastRun<20*60000)c.push(serverInfo.coverageFrom);
+if(backfillFrom)c.push(backfillFrom);
+if(liveSince)c.push(liveSince);
+return c.length?Math.min(...c):null;
+}
+
+function renderPressure(){
+const now=Date.now();
+const all=[...whales.values()];
+const cov=coverageStart();
+let rows="";
+for(const s of symbols){
+for(const [tf,ms] of Object.entries(TIMEFRAMES)){
+const a=analysis[tf][s];
+const ok=a&&!a.error;
+const p=whalePressure(all,s,ms,now);
+const sig=whaleSignal(p,ok?a:null);
+const net=p.netUsd;
+rows+=`<tr>
+<td><b>${s}</b></td><td>${tf==="15m"?"15 dk":"1 saat"}</td>
+<td class="num green">${fmtUsd(p.buyUsd)}</td>
+<td class="num red">${fmtUsd(p.sellUsd)}</td>
+<td class="num ${net>0?"green":net<0?"red":""}">${net>0?"+":""}${fmtUsd(net)}</td>
+<td class="num">${p.buyCount} / ${p.sellCount}</td>
+<td class="num">${ok?"%"+(a.takerBuyRatio*100).toFixed(1):"—"}</td>
+<td><span class="tag ${sig.tone}">${sig.label}</span> <small>${sig.score>=0?"+":""}${sig.score.toFixed(2)}${p.count?"":" · balina yok"}</small></td></tr>`;
+}
+}
+$("pressureRows").innerHTML=rows;
+const covMin=cov?Math.floor((now-cov)/60000):0;
+$("pressureNote").textContent=
+"Balina sinyali: balina net akışı %50 + son kapanan mumun piyasa alıcı oranı %30 + trend (EMA/MACD) %20. "+
+(cov?(covMin>=60?"Veri kapsamı: tam (≥ 1 saat).":`Veri kapsamı: son ${covMin} dk — 1 saatlik pencere henüz eksik.`):"Veri kapsamı bekleniyor.");
+}
+
+// ---------- AI commentary ----------
+
+function showCommentary(c,extra=""){
+if(c&&c.text){
+$("aiText").textContent=c.text;
+$("aiMeta").textContent=`Oluşturuldu: ${dateTR(c.createdAt)} · Model: ${c.model}${extra?" · "+extra:""}`;
+}else{
+$("aiText").textContent="Henüz yorum yok. \"YORUM OLUŞTUR\" ile güncel piyasa yorumu alın.";
+$("aiMeta").textContent=extra;
+}
+}
+
+async function loadCommentary(){
+try{
+const r=await fetch("/api/commentary");
+if(!r.ok)throw Error();
+showCommentary((await r.json()).commentary);
+}catch(e){showCommentary(null,"AI servisi bu ortamda kullanılamıyor.")}
+}
+
+async function generateCommentary(){
+const btn=$("aiBtn");
+btn.disabled=true;
+$("aiMeta").textContent="AI yorumu hazırlanıyor...";
+try{
+const r=await fetch("/api/commentary",{method:"POST"});
+const j=await r.json().catch(()=>({}));
+showCommentary(j.commentary,j.error||(j.cached?"bu 15 dakikalık pencere için önbellekten":""));
+}catch(e){
+$("aiMeta").textContent="AI yorumu alınamadı.";
+}finally{btn.disabled=false}
+}
+
+// ---------- Signal performance ----------
+
+const STATUS_TR={OPEN:"AÇIK",TP1:"HEDEF 1",TP2:"HEDEF 2",SL:"STOP",EXPIRED:"SÜRE DOLDU",REVERSED:"TERS SİNYAL"};
+
+function statBox(label,value,cls=""){return `<div class="stat"><small>${label}</small><b class="${cls}">${value}</b></div>`}
+
+function statsBlock(title,st){
+const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
+const ar=st.avgR===null?"—":(st.avgR>=0?"+":"")+st.avgR.toFixed(2)+"R";
+return `<div class="note"><b>${title}</b></div><div class="stats">
+${statBox("Toplam sinyal",st.total)}
+${statBox("Açık",st.open)}
+${statBox("Kazanma oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
+${statBox("Ortalama R",ar,st.avgR>0?"green":st.avgR===null?"":"red")}
+${statBox("Hedef 2 / Stop",st.tp2+" / "+st.sl)}
+</div>`;
+}
+
+async function loadPerformance(){
+try{
+const r=await fetch("/api/signals");
+if(!r.ok)throw Error();
+const j=await r.json();
+$("perfStats").innerHTML=
+statsBlock("Tümü",j.overall)+statsBlock("15 dakika",j.byTf["15m"])+statsBlock("1 saat",j.byTf["1h"])+
+`<div class="note">${j.trackingSince?"Takip başlangıcı: "+dateTR(j.trackingSince)+" · ":""}${j.lastRun?"Son tarama: "+timeTR(j.lastRun):"Sunucu taraması henüz çalışmadı (yalnızca yayındaki sürümde 5 dakikada bir çalışır)."}</div>`;
+$("perfRows").innerHTML=j.records.length?j.records.slice(0,40).map(x=>{
+const cls=x.dir==="LONG"?"green":"red";
+const r=x.r===null?"—":(x.r>=0?"+":"")+x.r.toFixed(2);
+const tone=x.status==="OPEN"?"neutral":x.r>0?"buy":"sell";
+return `<tr><td>${dateTR(x.time+1)}</td><td><b>${esc(x.symbol)}</b></td><td>${esc(x.tf)}</td>
+<td class="${cls}"><b>${esc(x.dir)}</b></td><td class="num">${fmtPrice(x.entry)}</td><td class="num">${fmtPrice(x.sl)}</td>
+<td class="num">${fmtPrice(x.tp1)}${x.tp1Hit?" ✓":""}</td><td class="num">${fmtPrice(x.tp2)}</td>
+<td><span class="tag ${tone}">${STATUS_TR[x.status]??esc(x.status)}</span></td><td class="num">${r}</td></tr>`}).join("")
+:`<tr><td colspan="10" class="muted">Henüz kayıtlı LONG/SHORT sinyali yok.</td></tr>`;
+}catch(e){
+$("perfStats").textContent="Sinyal geçmişi bu ortamda kullanılamıyor.";
+}
+}
+
+// ---------- Wiring ----------
+
+$("analyzeBtn").addEventListener("click",analyzeAll);
+
+$("timeframe").addEventListener("change",()=>{renderSignals();renderIndicators()});
+
+$("whaleFilter").addEventListener("change",renderWhales);
+
+$("aiBtn").addEventListener("click",generateCommentary);
+
+loadPrices();
+
+refreshAnalysis(true);
+
+connectWS();
+
+loadWhaleHistory().then(backfill);
+
+loadCommentary();
+
+loadPerformance();
+
+setInterval(loadPrices,10000);
+
+setInterval(renderLivePrices,1000);
+
+setInterval(()=>refreshAnalysis(false),15000);
+
+setInterval(()=>{renderWhales();renderPressure()},5000);
+
+setInterval(loadWhaleHistory,5*60000);
+
+setInterval(loadPerformance,5*60000);
+
+</script>
+
+</body>
+
+</html>

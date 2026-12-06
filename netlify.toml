@@ -1,0 +1,7 @@
+# EMIN AI TRADING — analysis only. No order is ever sent to any exchange.
+[build]
+  publish = "public"
+  command = ""
+
+[functions]
+  directory = "netlify/functions"
