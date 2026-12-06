@@ -1,0 +1,13 @@
+{
+  "name": "emin-ai-trading",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^1.52.0",
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/functions": "^6.1.2"
+  }
+}
