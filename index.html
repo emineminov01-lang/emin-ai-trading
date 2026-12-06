@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+
+<html lang="tr">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>EMIN AI TRADING</title>
+
+<style>
+
+*{box-sizing:border-box}
+
+body{margin:0;background:#080d0b;color:#e8f5ed;font-family:Arial,sans-serif}
+
+header{padding:22px;background:#101b15;border-bottom:1px solid #21432d}
+
+h1{color:#39e879;margin:0;font-size:25px}
+
+header p{color:#9bb5a3;margin-bottom:0}
+
+main{padding:16px;max-width:900px;margin:auto}
+
+.panel{background:#111c16;border:1px solid #244832;border-radius:12px;padding:17px;margin-bottom:15px}
+
+h2{font-size:18px;color:#39e879;margin-top:0}
+
+.coins{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+
+.price{font-size:23px;font-weight:bold;margin:10px 0}
+
+.green{color:#39e879}
+
+.red{color:#ff6262}
+
+select,button{padding:12px;background:#17271d;color:white;border:1px solid #39e879;border-radius:7px}
+
+button{cursor:pointer}
+
+table{width:100%;border-collapse:collapse}
+
+td,th{text-align:left;padding:10px;border-bottom:1px solid #263d2e}
+
+.signal{font-size:24px;font-weight:bold;margin:12px 0}
+
+small{color:#91a99a}
+
+footer{text-align:center;color:#718879;padding:20px}
+
+@media(max-width:450px){.coins{grid-template-columns:1fr}}
+
+</style>
+
+</head>
+
+<body>
+
+<header>
+
+<h1>EMIN AI TRADING</h1>
+
+<p>Intelligent Market Analysis System</p>
+
+</header>
+
+<main>
+
+<div class="panel">
+
+<h2>CANLI KRİPTO PİYASASI</h2>
+
+<div class="coins">
+
+<div>BTC / USDT<div class="price" id="BTC">Yükleniyor...</div></div>
+
+<div>ETH / USDT<div class="price" id="ETH">Yükleniyor...</div></div>
+
+<div>XRP / USDT<div class="price" id="XRP">Yükleniyor...</div></div>
+
+<div>SOL / USDT<div class="price" id="SOL">Yükleniyor...</div></div>
+
+</div>
+
+<small id="updated">Piyasa verisi bekleniyor...</small>
+
+</div>
+
+<div class="panel">
+
+<h2>AI SİNYAL MERKEZİ</h2>
+
+<label>Zaman dilimi: </label>
+
+<select id="timeframe">
+
+<option value="15m">15 Dakika</option>
+
+<option value="1h">1 Saat</option>
+
+</select>
+
+<button onclick="analyzeAll()">ANALİZ ET</button>
+
+<div id="signals">Analiz bekleniyor...</div>
+
+</div>
+
+<div class="panel">
+
+<h2>İŞLEM RİSK YÖNETİMİ</h2>
+
+<table>
+
+<tr><td>Otomatik işlem</td><td class="green">KAPALI</td></tr>
+
+<tr><td>İşlem modu</td><td>Sinyal / Demo</td></tr>
+
+<tr><td>Risk kontrolü</td><td>Stop Loss / Take Profit</td></tr>
+
+</table>
+
+</div>
+
+<div class="panel">
+
+<h2>ANALİZ GÖSTERGELERİ</h2>
+
+<table>
+
+<thead><tr><th>Gösterge</th><th>Değer</th></tr></thead>
+
+<tbody id="indicators">
+
+<tr><td>EMA 50 / 200</td><td>Bekleniyor</td></tr>
+
+<tr><td>MACD 12/26/9</td><td>Bekleniyor</td></tr>
+
+<tr><td>RSI 14</td><td>Bekleniyor</td></tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</main>
+
+<footer>EMIN AI TRADING © 2026 | Analysis Only</footer>
+
+<script>
+
+const symbols=["BTC","ETH","XRP","SOL"];
+
+async function loadPrices(){
+
+try{
+
+const r=await fetch("https://api.binance.com/api/v3/ticker/price");
+
+const data=await r.json();
+
+symbols.forEach(s=>{
+
+const item=data.find(x=>x.symbol===s+"USDT");
+
+if(item)document.getElementById(s).textContent=
+
+Number(item.price).toLocaleString("en-US",{maximumFractionDigits:6})+" USDT";
+
+});
+
+document.getElementById("updated").textContent=
+
+"Son güncelleme: "+new Date().toLocaleTimeString("tr-TR");
+
+}catch(e){
+
+document.getElementById("updated").textContent="Piyasa verisi alınamadı.";
+
+}
+
+}
+
+function ema(values,period){
+
+let k=2/(period+1),result=values[0];
+
+for(let i=1;i<values.length;i++)result=values[i]*k+result*(1-k);
+
+return result;
+
+}
+
+function rsi(values,period=14){
+
+let gains=0,losses=0;
+
+for(let i=values.length-period;i<values.length;i++){
+
+let d=values[i]-values[i-1];
+
+if(d>0)gains+=d;else losses-=d;
+
+}
+
+if(losses===0)return 100;
+
+return 100-100/(1+(gains/period)/(losses/period));
+
+}
+
+function macd(values){
+
+let fast=[],slow=[];
+
+for(let i=0;i<values.length;i++){
+
+fast.push(ema(values.slice(0,i+1),12));
+
+slow.push(ema(values.slice(0,i+1),26));
+
+}
+
+let line=fast.map((v,i)=>v-slow[i]);
+
+let signal=ema(line.slice(-50),9);
+
+return {line:line[line.length-1],signal};
+
+}
+
+async function analyze(symbol){
+
+const tf=document.getElementById("timeframe").value;
+
+const url=`https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${tf}&limit=250`;
+
+const r=await fetch(url);
+
+const data=await r.json();
+
+if(!Array.isArray(data)||data.length<210)throw Error("Veri eksik");
+
+const closes=data.map(x=>Number(x[4]));
+
+const volumes=data.map(x=>Number(x[5]));
+
+const e50=ema(closes,50);
+
+const e200=ema(closes,200);
+
+const rv=rsi(closes);
+
+const m=macd(closes);
+
+const price=closes[closes.length-1];
+
+const avgVol=volumes.slice(-21,-1).reduce((a,b)=>a+b,0)/20;
+
+const volOK=volumes[volumes.length-1]>=avgVol;
+
+let direction="BEKLE";
+
+if(e50>e200&&m.line>m.signal&&rv>50&&rv<70&&volOK)direction="LONG";
+
+if(e50<e200&&m.line<m.signal&&rv<50&&rv>30&&volOK)direction="SHORT";
+
+let recent=data.slice(-15).map(x=>Number(x[2]));
+
+let low=Math.min(...data.slice(-15).map(x=>Number(x[3])));
+
+let high=Math.max(...recent);
+
+let sl=direction==="LONG"?low:direction==="SHORT"?high:price;
+
+let risk=Math.abs(price-sl);
+
+let tp1=direction==="LONG"?price+risk:direction==="SHORT"?price-risk:price;
+
+let tp2=direction==="LONG"?price+2*risk:direction==="SHORT"?price-2*risk:price;
+
+return {symbol,price,e50,e200,rv,m,volOK,direction,sl,tp1,tp2};
+
+}
+
+async function analyzeAll(){
+
+const box=document.getElementById("signals");
+
+box.innerHTML="Piyasa analiz ediliyor...";
+
+const results=await Promise.all(symbols.map(async s=>{
+
+try{return await analyze(s)}catch(e){return {symbol:s,error:true}}
+
+}));
+
+box.innerHTML="";
+
+results.forEach(x=>{
+
+let div=document.createElement("div");
+
+div.className="panel";
+
+if(x.error){div.textContent=x.symbol+": Veri alınamadı";box.appendChild(div);return}
+
+let color=x.direction==="LONG"?"green":x.direction==="SHORT"?"red":"";
+
+div.innerHTML=`
+
+<h2>${x.symbol} / USDT</h2>
+
+<div class="signal ${color}">${x.direction}</div>
+
+<table>
+
+<tr><td>Fiyat</td><td>${x.price.toFixed(5)}</td></tr>
+
+<tr><td>EMA 50 / 200</td><td>${x.e50.toFixed(4)} / ${x.e200.toFixed(4)}</td></tr>
+
+<tr><td>RSI 14</td><td>${x.rv.toFixed(2)}</td></tr>
+
+<tr><td>MACD</td><td>${x.m.line.toFixed(5)}</td></tr>
+
+<tr><td>Hacim kontrolü</td><td>${x.volOK?"Olumlu":"Zayıf"}</td></tr>
+
+<tr><td>Stop Loss</td><td>${x.sl.toFixed(5)}</td></tr>
+
+<tr><td>Hedef 1</td><td>${x.tp1.toFixed(5)}</td></tr>
+
+<tr><td>Hedef 2</td><td>${x.tp2.toFixed(5)}</td></tr>
+
+</table>`;
+
+box.appendChild(div);
+
+});
+
+}
+
+loadPrices();
+
+
+analyzeAll();
+
+setInterval(loadPrices,10000);
+
+setInterval(analyzeAll,60000);
+
+</script>
+
+</body>
+
+</html>
