@@ -256,6 +256,26 @@ footer{text-align:center;color:#718879;padding:20px}
 
 <div class="panel">
 
+<h2>TELEGRAM BİLDİRİMLERİ</h2>
+
+<div class="row">
+
+<button id="tgBtn">SİNYALLERİ TELEGRAM'A GÖNDER</button>
+
+<a id="tgLink" class="tag neutral" href="https://t.me/EminAITrading2026Bot" target="_blank" rel="noopener">@EminAITrading2026Bot</a>
+
+<small id="tgMeta"></small>
+
+</div>
+
+<table class="compact" style="margin-top:10px"><tbody id="tgStatus"><tr><td class="muted">Bot durumu yükleniyor...</td></tr></tbody></table>
+
+<div class="note">BTC, ETH, XRP ve SOL için 15 dk ve 1 saat LONG / SHORT / BEKLE sinyalleri ile balina alım-satım hareketleri Telegram'a gönderilir. Sunucu her 5 dakikada sinyal değişimlerini ve balina işlemlerini, her saat kapanışında özeti bildirir. Yalnızca bildirim — otomatik işlem açılmaz.</div>
+
+</div>
+
+<div class="panel">
+
 <h2>İŞLEM RİSK YÖNETİMİ</h2>
 
 <table>
@@ -710,6 +730,39 @@ $("perfStats").textContent="Sinyal geçmişi bu ortamda kullanılamıyor.";
 }
 }
 
+// ---------- Telegram ----------
+
+const yesNo=(v,ok,bad)=>v?`<span class="green">${ok}</span>`:`<span class="red">${bad}</span>`;
+
+async function loadTelegram(){
+try{
+const r=await fetch("/api/telegram/status");
+if(!r.ok)throw Error();
+const j=await r.json();
+const tokenCell=!j.tokenConfigured?yesNo(false,"","Tanımlı değil"):j.tokenValid?yesNo(true,"Geçerli"+(j.usernameMatches===false?" (farklı bot)":""),""):yesNo(false,"",esc(j.tokenError||"Doğrulanamadı"));
+$("tgStatus").innerHTML=
+`<tr><td>Bot bağlantısı</td><td>${tokenCell}</td></tr>`+
+`<tr><td>Bildirim sohbeti</td><td>${yesNo(j.chatConfigured,"Tanımlı","Tanımlı değil")}</td></tr>`+
+`<tr><td>Komutlar (webhook)</td><td>${yesNo(j.webhookActive,"Aktif","Yayındaki sürümün ilk taramasında etkinleşir")}</td></tr>`+
+`<tr><td>Son otomatik bildirim</td><td>${j.lastNotifyAt?dateTR(j.lastNotifyAt):"—"}</td></tr>`;
+}catch(e){
+$("tgStatus").innerHTML=`<tr><td class="muted">Telegram durumu bu ortamda kullanılamıyor.</td></tr>`;
+}
+}
+
+async function sendTelegram(){
+const btn=$("tgBtn");
+btn.disabled=true;
+$("tgMeta").textContent="Gönderiliyor...";
+try{
+const r=await fetch("/api/telegram/send",{method:"POST"});
+const j=await r.json().catch(()=>({}));
+$("tgMeta").textContent=j.ok?`Gönderildi: ${timeTR(j.sentAt)}`:(j.error||"Gönderilemedi.");
+}catch(e){
+$("tgMeta").textContent="Gönderilemedi.";
+}finally{btn.disabled=false;loadTelegram()}
+}
+
 // ---------- Wiring ----------
 
 $("analyzeBtn").addEventListener("click",analyzeAll);
@@ -719,6 +772,8 @@ $("timeframe").addEventListener("change",()=>{renderSignals();renderIndicators()
 $("whaleFilter").addEventListener("change",renderWhales);
 
 $("aiBtn").addEventListener("click",generateCommentary);
+
+$("tgBtn").addEventListener("click",sendTelegram);
 
 loadPrices();
 
@@ -732,6 +787,8 @@ loadCommentary();
 
 loadPerformance();
 
+loadTelegram();
+
 setInterval(loadPrices,10000);
 
 setInterval(renderLivePrices,1000);
@@ -743,6 +800,8 @@ setInterval(()=>{renderWhales();renderPressure()},5000);
 setInterval(loadWhaleHistory,5*60000);
 
 setInterval(loadPerformance,5*60000);
+
+setInterval(loadTelegram,5*60000);
 
 </script>
 

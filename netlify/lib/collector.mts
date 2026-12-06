@@ -179,5 +179,7 @@ export async function runCollector(now = Date.now()) {
     signalsUpdated: updated,
     openSignals: signals.records.filter((r) => r.status === "OPEN").length,
     pruned,
+    newWhales: whales,
+    latest: signals.latest,
   };
 }

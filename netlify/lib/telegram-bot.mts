@@ -1,0 +1,545 @@
+// EMIN AI TRADING Telegram bot: commands, subscriptions and push notifications.
+// Analysis and notifications only — nothing here can place, modify or cancel an order.
+//
+// Blobs (store "emin-ai-trading"):
+//   telegram/chats/<chatId>   one subscriber's notification settings
+//   telegram/state            last notified signal per coin/timeframe + webhook registration
+//   telegram/bot              cached getMe check (token validity), no secret stored
+//   telegram/panel-send       time of the last dashboard "send to Telegram" (cooldown)
+//
+// TELEGRAM_CHAT_ID is the owner chat: it receives notifications without having to /start.
+import {
+  SYMBOLS,
+  TIMEFRAMES,
+  analyzeCandles,
+  closedOnly,
+  whalePressure,
+  whaleSignal,
+} from "../../public/js/engine.js";
+import { klines, tickers24h } from "./binance.mts";
+import { emptySignals, emptyState, readJSON, recentWhales, store, writeJSON, type CollectorState, type SignalsDoc, type Whale } from "./store.mts";
+import { botToken, createTelegram, isGoneError, ownerChatId, sendMessage, webhookSecret, type TelegramClient } from "./telegram.mts";
+import {
+  BOT_COMMANDS,
+  BOT_USERNAME,
+  DISCLAIMER,
+  HELP,
+  TF_LABEL,
+  dateTR,
+  defaultSubscriber,
+  esc,
+  parseCommand,
+  parseTf,
+  parseUsd,
+  settingsText,
+  signalBlock,
+  signalChangeMessage,
+  signalsOverview,
+  whaleAlertMessage,
+  whaleSummaryMessage,
+  whaleThreshold,
+  type CoinPressure,
+  type SignalChange,
+  type Subscriber,
+} from "./telegram-format.mts";
+
+export const MAX_SUBSCRIBERS = 500;
+const WHALE_ALERT_MAX_AGE_MS = 20 * 60 * 1000; // never push whale orders older than this
+const WEBHOOK_RECHECK_MS = 6 * 3600_000;
+const CHAT_PREFIX = "telegram/chats/";
+const BOT_CHECK_TTL_MS = 10 * 60 * 1000;
+export const PANEL_SEND_COOLDOWN_MS = 2 * 60 * 1000;
+
+type TelegramState = {
+  lastDir: Record<string, string>;
+  lastCandle: Record<string, number>;
+  webhook: { url: string; tag: string; at: number } | null;
+  lastNotifyAt: number | null;
+  lastSummaryCandle: number | null;
+};
+
+const emptyTgState = (): TelegramState => ({ lastDir: {}, lastCandle: {}, webhook: null, lastNotifyAt: null, lastSummaryCandle: null });
+
+export async function readTgState() {
+  return { ...emptyTgState(), ...(await readJSON<TelegramState>("telegram/state", emptyTgState(), true)) };
+}
+
+// ---------------------------------------------------------------------------
+// Subscribers
+// ---------------------------------------------------------------------------
+
+export async function getSubscriber(chatId: number) {
+  const sub = await readJSON<Subscriber | null>(CHAT_PREFIX + chatId, null, true);
+  if (sub) return sub;
+  // The owner chat is subscribed by default until it changes its settings.
+  return chatId === ownerChatId() ? defaultSubscriber(chatId, "owner", 0) : null;
+}
+
+export async function saveSubscriber(sub: Subscriber) {
+  await writeJSON(CHAT_PREFIX + sub.chatId, sub);
+}
+
+export async function removeSubscriber(chatId: number) {
+  await store().delete(CHAT_PREFIX + chatId);
+}
+
+export async function listSubscribers(): Promise<Subscriber[]> {
+  const { blobs } = await store().list({ prefix: CHAT_PREFIX });
+  const subs = await Promise.all(blobs.map((b) => store().get(b.key, { type: "json" }) as Promise<Subscriber | null>));
+  const list = subs.filter((s): s is Subscriber => !!s && typeof s.chatId === "number");
+  const owner = ownerChatId();
+  if (owner !== null && !list.some((s) => s.chatId === owner)) list.push(defaultSubscriber(owner, "owner", 0));
+  return list;
+}
+
+// Optional allow-list: TELEGRAM_ALLOWED_CHAT_IDS="123,-100456". Empty = anyone may use the bot.
+function allowedChats(): Set<string> | null {
+  const g = globalThis as any;
+  const raw = String(g.Netlify?.env?.get?.("TELEGRAM_ALLOWED_CHAT_IDS") ?? process.env.TELEGRAM_ALLOWED_CHAT_IDS ?? "").trim();
+  if (!raw) return null;
+  return new Set(raw.split(/[\s,;]+/).filter(Boolean));
+}
+
+// ---------------------------------------------------------------------------
+// Market data for on-demand commands
+// ---------------------------------------------------------------------------
+
+async function liveAnalyses(tfs: string[], symbols = SYMBOLS, now = Date.now()) {
+  const out: Record<string, any> = {};
+  await Promise.all(
+    symbols.flatMap((s) =>
+      tfs.map(async (tf) => {
+        try {
+          out[`${s}-${tf}`] = analyzeCandles(closedOnly(await klines(s, tf), now));
+        } catch (e: any) {
+          console.error(`telegram analysis ${s}-${tf} failed:`, e?.message ?? e);
+          out[`${s}-${tf}`] = null;
+        }
+      }),
+    ),
+  );
+  return out;
+}
+
+function pressureMap(whales: Whale[], analyses: Record<string, any>, now: number, symbols = SYMBOLS): CoinPressure {
+  const map: CoinPressure = {};
+  for (const s of symbols) {
+    map[s] = {};
+    for (const [tf, ms] of Object.entries(TIMEFRAMES)) {
+      const p = whalePressure(whales, s, ms, now);
+      map[s][tf] = { p, ws: whaleSignal(p, analyses[`${s}-${tf}`] ?? null) };
+    }
+  }
+  return map;
+}
+
+async function signalsCommand(tfs: string[], now = Date.now()) {
+  const [analyses, whales] = await Promise.all([liveAnalyses(tfs, SYMBOLS, now), recentWhales(1, now).catch(() => [])]);
+  const pm = pressureMap(whales, analyses, now);
+  return signalsOverview(
+    tfs.map((tf) => ({
+      tf,
+      rows: SYMBOLS.map((s) => {
+        const a = analyses[`${s}-${tf}`];
+        return { symbol: s, a, ws: a ? pm[s][tf].ws : null };
+      }),
+    })),
+    now,
+  );
+}
+
+async function coinCommand(symbol: string, now = Date.now()) {
+  const tfs = Object.keys(TIMEFRAMES);
+  const [analyses, whales, tickers] = await Promise.all([
+    liveAnalyses(tfs, [symbol], now),
+    recentWhales(1, now).catch(() => []),
+    tickers24h([symbol]).catch(() => []),
+  ]);
+  const pm = pressureMap(whales, analyses, now, [symbol]);
+  const t = tickers.find((x) => x.symbol === `${symbol}USDT`);
+  const out = [`🔎 <b>${symbol}/USDT ANALİZ</b>`, `<i>${dateTR(now)} (TSİ)</i>`];
+  if (t) {
+    const chg = Number(t.priceChangePercent);
+    out.push(`Anlık fiyat: <b>${Number(t.lastPrice).toLocaleString("en-US", { maximumFractionDigits: 6 })}</b> · 24s ${chg >= 0 ? "▲" : "▼"} %${chg.toFixed(2)}`);
+  }
+  for (const tf of tfs) {
+    const a = analyses[`${symbol}-${tf}`];
+    out.push("");
+    out.push(a ? signalBlock(symbol, tf, a, pm[symbol][tf].p, pm[symbol][tf].ws) : `⚠️ ${TF_LABEL[tf]}: veri alınamadı`);
+  }
+  out.push("", DISCLAIMER);
+  return out.join("\n");
+}
+
+async function whaleCommand(now = Date.now()) {
+  const tfs = Object.keys(TIMEFRAMES);
+  const [whales, state, signals] = await Promise.all([
+    recentWhales(1, now),
+    readJSON<CollectorState>("state", emptyState()),
+    readJSON<SignalsDoc>("signals", emptySignals()),
+  ]);
+  // Whale signal uses the latest stored closed-candle analysis (no extra Binance calls).
+  const analyses: Record<string, any> = {};
+  for (const s of SYMBOLS) for (const tf of tfs) analyses[`${s}-${tf}`] = signals.latest?.[`${s}-${tf}`] ?? null;
+  const coverageMin = state.coverageFrom ? Math.round((now - state.coverageFrom) / 60000) : 0;
+  return whaleSummaryMessage(whales, pressureMap(whales, analyses, now), coverageMin, now);
+}
+
+async function statusText(sub: Subscriber | null, now = Date.now()) {
+  const [state, tg] = await Promise.all([readJSON<CollectorState>("state", emptyState()), readTgState()]);
+  const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((now - t) / 60000))} dk önce` : "henüz yok");
+  return [
+    settingsText(sub),
+    "",
+    `🖥 <b>Sistem</b>`,
+    `Son veri taraması: ${ago(state.lastRun)}`,
+    `Son bildirim: ${ago(tg.lastNotifyAt)}`,
+    `Tarama sıklığı: 5 dakika · Analiz: kapanmış 15 dk ve 1 saat mumları`,
+    `Otomatik işlem: <b>KAPALI</b> (yalnızca bildirim)`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Incoming updates (webhook)
+// ---------------------------------------------------------------------------
+
+export async function handleUpdate(update: any, tg: TelegramClient, now = Date.now()) {
+  const msg = update?.message ?? update?.channel_post;
+  if (!msg?.chat || typeof msg.chat.id !== "number") return;
+  const chatId: number = msg.chat.id;
+  const chatType: string = msg.chat.type ?? "private";
+  const text: string | undefined = msg.text;
+  const parsed = parseCommand(text);
+  const reply = (t: string) => sendMessage(tg, chatId, t);
+
+  if (!parsed) {
+    // In groups the bot only reacts to commands; in private chats it points to the help.
+    if (chatType === "private" && text) await reply("Komutları görmek için /yardim yaz.");
+    return;
+  }
+
+  const allow = allowedChats();
+  if (allow && !allow.has(String(chatId)) && chatId !== ownerChatId()) {
+    await reply("Bu bot özel kullanım içindir.");
+    return;
+  }
+
+  const { cmd, args } = parsed;
+  const sub = await getSubscriber(chatId);
+  const needSub = async (fn: (s: Subscriber) => Promise<string> | string) => {
+    if (!sub) return reply("Önce /start ile bildirimlere abone ol.");
+    return reply(await fn(sub));
+  };
+
+  switch (cmd) {
+    case "start": {
+      if (!sub) {
+        const count = (await store().list({ prefix: CHAT_PREFIX })).blobs.length;
+        if (count >= MAX_SUBSCRIBERS) return reply("Abone sınırına ulaşıldı. Komutlarla analizleri yine görebilirsin: /sinyal");
+        await saveSubscriber(defaultSubscriber(chatId, chatType, now));
+      } else if (!sub.signals && !sub.whales && sub.summary === false) {
+        await saveSubscriber({ ...sub, signals: true, whales: true, summary: true });
+      }
+      return reply(
+        `✅ <b>Bildirimlere abone oldun.</b>\nLONG / SHORT / BEKLE sinyal değişimlerini (15 dk ve 1 saat) ve balina alım-satım hareketlerini buraya göndereceğim.\n\n${HELP}`,
+      );
+    }
+    case "stop":
+      // The owner chat would be re-added by default, so its alerts are switched off instead.
+      if (chatId === ownerChatId()) await saveSubscriber({ ...(sub ?? defaultSubscriber(chatId, chatType, now)), signals: false, whales: false, summary: false });
+      else if (sub) await removeSubscriber(chatId);
+      return reply("🔕 Aboneliğin sonlandırıldı. Tekrar başlatmak için /start yaz.");
+    case "yardim":
+    case "help":
+    case "komutlar":
+      return reply(HELP);
+    case "sinyal":
+    case "sinyaller": {
+      const tf = parseTf(args[0]);
+      const tfs = tf === "15m" || tf === "1h" ? [tf] : Object.keys(TIMEFRAMES);
+      await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      return reply(await signalsCommand(tfs, now));
+    }
+    case "sinyal15":
+      return reply(await signalsCommand(["15m"], now));
+    case "sinyal1h":
+    case "sinyal1s":
+      return reply(await signalsCommand(["1h"], now));
+    case "btc":
+    case "eth":
+    case "xrp":
+    case "sol":
+      await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      return reply(await coinCommand(cmd.toUpperCase(), now));
+    case "balina":
+    case "whale":
+      return reply(await whaleCommand(now));
+    case "zaman": {
+      const tf = parseTf(args[0]);
+      if (!tf) return reply("Kullanım: /zaman 15m · /zaman 1h · /zaman hepsi");
+      return needSub(async (s) => {
+        s.tfs = tf === "all" ? ["15m", "1h"] : [tf];
+        await saveSubscriber(s);
+        return `✅ Sinyal bildirimleri: <b>${tf === "all" ? "15 dk + 1 saat" : TF_LABEL[tf]}</b>`;
+      });
+    }
+    case "sinyal_ac":
+    case "sinyal_kapat":
+      return needSub(async (s) => {
+        s.signals = cmd === "sinyal_ac";
+        await saveSubscriber(s);
+        return `✅ Sinyal değişim bildirimleri <b>${s.signals ? "AÇIK" : "KAPALI"}</b>`;
+      });
+    case "balina_ac":
+    case "balina_kapat":
+      return needSub(async (s) => {
+        s.whales = cmd === "balina_ac";
+        await saveSubscriber(s);
+        return `✅ Balina bildirimleri <b>${s.whales ? "AÇIK" : "KAPALI"}</b>`;
+      });
+    case "ozet_ac":
+    case "ozet_kapat":
+      return needSub(async (s) => {
+        s.summary = cmd === "ozet_ac";
+        await saveSubscriber(s);
+        return `✅ Saatlik sinyal özeti <b>${s.summary ? "AÇIK" : "KAPALI"}</b>`;
+      });
+    case "esik": {
+      const a = (args[0] ?? "").toLowerCase();
+      if (["varsayilan", "varsayılan", "sifirla", "sıfırla", "reset", "0"].includes(a)) {
+        return needSub(async (s) => {
+          s.minWhaleUsd = null;
+          await saveSubscriber(s);
+          return `✅ Balina eşikleri varsayılana döndü.\n\n${settingsText(s)}`;
+        });
+      }
+      const usd = parseUsd(args[0]);
+      if (!usd) return reply("Kullanım: /esik 1m (1 milyon $) · /esik 750k · /esik varsayilan\nCoin eşiklerinin altına inilemez.");
+      return needSub(async (s) => {
+        s.minWhaleUsd = Math.min(usd, 1e9);
+        await saveSubscriber(s);
+        return `✅ Kişisel balina alt sınırı ayarlandı.\n\n${settingsText(s)}`;
+      });
+    }
+    case "durum":
+    case "ayarlar":
+      return reply(await statusText(sub, now));
+    default:
+      if (chatType === "private") return reply(`Bilinmeyen komut: /${esc(cmd)}\nKomut listesi için /yardim yaz.`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Push notifications (called by the scheduled collector every 5 minutes)
+// ---------------------------------------------------------------------------
+
+export type CollectorOutput = {
+  newWhales: Whale[];
+  updated: string[];
+  latest: Record<string, any>;
+  allWhales1h?: Whale[];
+};
+
+// Decides which signal changes to announce and remembers the last direction per coin/timeframe.
+// The first observation of a key only sets the baseline, so a fresh deploy doesn't flood chats.
+export function detectSignalChanges(state: TelegramState, updated: string[], latest: Record<string, any>) {
+  const changes: Array<{ key: string; symbol: string; tf: string; a: any; prevDir: string }> = [];
+  for (const key of updated) {
+    const a = latest[key];
+    if (!a?.direction) continue;
+    if ((state.lastCandle[key] ?? 0) >= a.candleOpenTime) continue;
+    const prev = state.lastDir[key];
+    const [symbol, tf] = key.split("-");
+    if (prev !== undefined && prev !== a.direction) changes.push({ key, symbol, tf, a, prevDir: prev });
+    state.lastDir[key] = a.direction;
+    state.lastCandle[key] = a.candleOpenTime;
+  }
+  return changes;
+}
+
+async function forEachLimited<T>(items: T[], limit: number, fn: (x: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (i < items.length) await fn(items[i++]);
+    }),
+  );
+}
+
+export async function notifySubscribers(out: CollectorOutput, now = Date.now(), tgOverride?: TelegramClient) {
+  const token = botToken();
+  if (!token && !tgOverride) return { skipped: "no token" };
+  const tg = tgOverride ?? createTelegram(token!);
+  if (!tgOverride && !(await checkBot(now, tg)).ok) return { skipped: "invalid token" };
+  const state = await readTgState();
+
+  const changes = detectSignalChanges(state, out.updated, out.latest);
+  const freshWhales = out.newWhales.filter((w) => w.t >= now - WHALE_ALERT_MAX_AGE_MS);
+  // Hourly summary: once per newly closed 1h candle.
+  const hourCandle = Math.max(0, ...out.updated.filter((k) => k.endsWith("-1h")).map((k) => out.latest[k]?.candleOpenTime ?? 0));
+  const summaryDue = hourCandle > 0 && hourCandle > (state.lastSummaryCandle ?? 0);
+  if (summaryDue) state.lastSummaryCandle = hourCandle;
+
+  let sent = 0;
+  let removed = 0;
+  let failed = 0;
+  if (changes.length || freshWhales.length || summaryDue) {
+    const subs = await listSubscribers();
+    const whales1h = out.allWhales1h ?? (await recentWhales(1, now).catch(() => freshWhales));
+    const pm = pressureMap(whales1h, out.latest, now);
+    const fullChanges: SignalChange[] = changes.map((c) => ({ ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws }));
+
+    const summaryMsg = summaryDue
+      ? signalsOverview(
+          Object.keys(TIMEFRAMES).map((tf) => ({
+            tf,
+            rows: SYMBOLS.map((s) => ({ symbol: s, a: out.latest[`${s}-${tf}`] ?? null, ws: pm[s]?.[tf]?.ws ?? null })),
+          })),
+          now,
+          "SAATLİK SİNYAL ÖZETİ",
+        )
+      : null;
+
+    await forEachLimited(subs, 8, async (sub) => {
+      const messages: string[] = [];
+      if (summaryMsg && sub.summary !== false) messages.push(summaryMsg);
+      if (sub.signals) {
+        const mine = fullChanges.filter((c) => sub.tfs.includes(c.tf));
+        if (mine.length) messages.push(signalChangeMessage(mine));
+      }
+      if (sub.whales) {
+        const mine = freshWhales.filter((w) => w.usd >= whaleThreshold(w.s, sub.minWhaleUsd));
+        if (mine.length) messages.push(whaleAlertMessage(mine, pm));
+      }
+      for (const m of messages) {
+        try {
+          await sendMessage(tg, sub.chatId, m);
+          sent++;
+        } catch (e: any) {
+          if (isGoneError(e)) {
+            await removeSubscriber(sub.chatId).catch(() => {});
+            removed++;
+            return;
+          }
+          failed++;
+          console.error(`telegram send to chat failed: ${e?.message ?? e}`);
+        }
+      }
+    });
+    if (sent) state.lastNotifyAt = now;
+  }
+  await writeJSON("telegram/state", state);
+  return {
+    signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
+    whaleAlerts: freshWhales.length,
+    summary: summaryDue,
+    sent,
+    removed,
+    failed,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Webhook registration (runs from the scheduled function on the published site)
+// ---------------------------------------------------------------------------
+
+export function siteUrl(): string | null {
+  const g = globalThis as any;
+  const url = String(g.Netlify?.env?.get?.("URL") ?? process.env.URL ?? "").replace(/\/$/, "");
+  return /^https:\/\//.test(url) ? url : null;
+}
+
+export async function ensureWebhook(now = Date.now(), tgOverride?: TelegramClient) {
+  const token = botToken();
+  const base = siteUrl();
+  if ((!token && !tgOverride) || !base) return { skipped: !token ? "no token" : "no https site url" };
+  const url = `${base}/api/telegram/webhook`;
+  const secret = webhookSecret(token ?? "test");
+  const tag = secret.slice(0, 8); // detects a rotated token without storing the secret itself
+  const state = await readTgState();
+  if (state.webhook && state.webhook.url === url && state.webhook.tag === tag && now - state.webhook.at < WEBHOOK_RECHECK_MS) {
+    return { ok: true, cached: true };
+  }
+  const tg = tgOverride ?? createTelegram(token!);
+  const bot = await checkBot(now, tg);
+  if (!bot.ok) return { skipped: "invalid token" };
+  await tg("setWebhook", { url, secret_token: secret, allowed_updates: ["message"], max_connections: 10 });
+  await tg("setMyCommands", { commands: BOT_COMMANDS }).catch((e) => console.error("setMyCommands failed:", e?.message));
+  await tg("setMyDescription", {
+    description: "EMIN AI TRADING: BTC, ETH, XRP ve SOL için LONG/SHORT/BEKLE sinyalleri (15 dk / 1 saat) ve balina alım-satım bildirimleri. Yalnızca analiz — otomatik işlem açılmaz.",
+  }).catch(() => {});
+  state.webhook = { url, tag, at: now };
+  await writeJSON("telegram/state", state);
+  return { ok: true, registered: url };
+}
+
+type BotCheck = { ok: boolean; username: string | null; error: string | null; at: number };
+
+// getMe, cached for 10 minutes. Tells whether TELEGRAM_BOT_TOKEN is valid without exposing it.
+export async function checkBot(now = Date.now(), tgOverride?: TelegramClient): Promise<BotCheck> {
+  const token = botToken();
+  if (!token && !tgOverride) return { ok: false, username: null, error: "TELEGRAM_BOT_TOKEN tanımlı değil", at: now };
+  const cached = await readJSON<BotCheck | null>("telegram/bot", null, true);
+  if (cached && now - cached.at < BOT_CHECK_TTL_MS) return cached;
+  const tg = tgOverride ?? createTelegram(token!);
+  let res: BotCheck;
+  try {
+    const me = await tg<{ username?: string }>("getMe");
+    res = { ok: true, username: me.username ?? null, error: null, at: now };
+  } catch (e: any) {
+    const status = e?.status ?? 0;
+    // 401/404 = Telegram does not recognise the token. Network problems are not cached for long.
+    res = { ok: false, username: null, error: status === 401 || status === 404 ? "Token geçersiz" : "Telegram'a ulaşılamadı", at: status ? now : now - BOT_CHECK_TTL_MS + 60_000 };
+  }
+  await writeJSON("telegram/bot", res);
+  return res;
+}
+
+// Dashboard button: sends the current 15m + 1h signals to the owner chat (TELEGRAM_CHAT_ID).
+// The message is built on the server from Binance data; nothing from the visitor is forwarded.
+export async function sendPanelSignals(now = Date.now(), tgOverride?: TelegramClient) {
+  const token = botToken();
+  const chatId = ownerChatId();
+  if (!token && !tgOverride) return { ok: false, status: 503, error: "TELEGRAM_BOT_TOKEN tanımlı değil." };
+  if (chatId === null) return { ok: false, status: 503, error: "TELEGRAM_CHAT_ID tanımlı değil." };
+  const last = await readJSON<number>("telegram/panel-send", 0, true);
+  if (now - last < PANEL_SEND_COOLDOWN_MS) {
+    const wait = Math.ceil((PANEL_SEND_COOLDOWN_MS - (now - last)) / 1000);
+    return { ok: false, status: 429, error: `Az önce gönderildi. ${wait} sn sonra tekrar deneyin.`, retryAfter: wait };
+  }
+  const tg = tgOverride ?? createTelegram(token!);
+  const bot = await checkBot(now, tg);
+  if (!bot.ok) return { ok: false, status: 502, error: `Telegram bot bağlantısı başarısız: ${bot.error}.` };
+  await writeJSON("telegram/panel-send", now);
+  const text = (await signalsCommand(Object.keys(TIMEFRAMES), now)).replace("— SİNYALLER</b>", "— PANEL SİNYALLERİ</b>");
+  try {
+    await sendMessage(tg, chatId, text);
+  } catch (e: any) {
+    console.error("panel send failed:", e?.message ?? e);
+    const hint = e?.status === 400 || e?.status === 403 ? " Sohbet bulunamadı veya bot engellenmiş: botla sohbeti /start ile başlatın ve TELEGRAM_CHAT_ID değerini kontrol edin." : "";
+    return { ok: false, status: 502, error: `Telegram mesajı gönderilemedi.${hint}` };
+  }
+  return { ok: true, status: 200, sentAt: now };
+}
+
+export async function publicStatus(now = Date.now()) {
+  const [state, subs, bot, lastPanel] = await Promise.all([
+    readTgState(),
+    store().list({ prefix: CHAT_PREFIX }),
+    checkBot(now),
+    readJSON<number>("telegram/panel-send", 0),
+  ]);
+  return {
+    bot: BOT_USERNAME,
+    link: `https://t.me/${BOT_USERNAME}`,
+    tokenConfigured: !!botToken(),
+    tokenValid: bot.ok,
+    tokenError: bot.error,
+    usernameMatches: bot.ok ? (bot.username ?? "").toLowerCase() === BOT_USERNAME.toLowerCase() : null,
+    chatConfigured: ownerChatId() !== null,
+    webhookActive: !!state.webhook,
+    subscribers: subs.blobs.length,
+    lastNotifyAt: state.lastNotifyAt,
+    lastPanelSendAt: lastPanel || null,
+  };
+}
