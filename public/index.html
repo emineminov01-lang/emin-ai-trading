@@ -100,6 +100,12 @@ tr.fresh{animation:flash 2s ease-out}
 
 small{color:#91a99a}
 
+h4{color:#9bb5a3;font-size:13px;letter-spacing:.5px;margin:16px 0 8px}
+
+.reasons{margin:8px 0 0;padding-left:18px;font-size:12px;color:#c9d8ce;line-height:1.5}
+
+.hit{color:#39e879;font-weight:bold}
+
 footer{text-align:center;color:#718879;padding:20px}
 
 @media(max-width:700px){.cards{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
@@ -167,6 +173,44 @@ footer{text-align:center;color:#718879;padding:20px}
 <div class="note" id="signalNote">Sinyaller yalnızca kapanmış mumlarla hesaplanır (EMA 50/200, MACD 12/26/9, Wilder RSI 14, hacim, ATR 14).</div>
 
 <div id="signals">Analiz bekleniyor...</div>
+
+</div>
+
+<div class="panel">
+
+<h2>VADELİ SİNYALLER — BINANCE FUTURES</h2>
+
+<div class="row">
+
+<span><span class="dot" id="futDot"></span><span id="futSource">Vadeli veri yükleniyor...</span></span>
+
+<span class="tag neutral">USDⓈ-M PERPETUAL</span>
+
+</div>
+
+<div class="note">LONG / SHORT sinyalleri gerçek Binance Futures mumları ve son işlem fiyatıyla, yalnızca kapanmış mumlarda hesaplanır: EMA 50/200, MACD 12/26/9, Wilder RSI 14, ATR 14 ve hacim. Stop: 15 mum swing ± 0,5 ATR (1–3 ATR); TP1 / TP2 / TP3 = 1R / 2R / 3R. Fiyat verisi eksik veya eskiyse sinyal üretilmez. Yalnızca analiz — emir gönderilmez.</div>
+
+<h4>⏱ 15 DAKİKA</h4>
+
+<div class="cards" id="fut-15m"><div class="card muted">Yükleniyor...</div></div>
+
+<h4>⏱ 1 SAAT</h4>
+
+<div class="cards" id="fut-1h"><div class="card muted">Yükleniyor...</div></div>
+
+<h4>PERFORMANS (KAZANÇ / KAYIP / BAŞARI)</h4>
+
+<div id="futStats" class="muted">Yükleniyor...</div>
+
+<div class="scroll"><table class="compact">
+
+<thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">TP1 / TP2 / TP3</th><th>Sonuç</th><th class="num">R</th><th class="num">Fiyat %</th></tr></thead>
+
+<tbody id="futRows"></tbody>
+
+</table></div>
+
+<div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. Fiyat % kaldıraçsızdır.</div>
 
 </div>
 
@@ -270,7 +314,27 @@ footer{text-align:center;color:#718879;padding:20px}
 
 <table class="compact" style="margin-top:10px"><tbody id="tgStatus"><tr><td class="muted">Bot durumu yükleniyor...</td></tr></tbody></table>
 
-<div class="note">BTC, ETH, XRP ve SOL için 15 dk ve 1 saat LONG / SHORT / BEKLE sinyalleri ile balina alım-satım hareketleri Telegram'a gönderilir. Sunucu her 5 dakikada sinyal değişimlerini ve balina işlemlerini, her saat kapanışında özeti bildirir. Yalnızca bildirim — otomatik işlem açılmaz.</div>
+<div class="note">BTC, ETH, XRP ve SOL için 15 dk ve 1 saat LONG / SHORT / BEKLE sinyalleri ile balina alım-satım hareketleri Telegram'a gönderilir. Sunucu her 5 dakikada yeni Binance Futures LONG/SHORT sinyallerini (giriş, TP1–TP3, stop, R/K, neden, geçerlilik), hedef/stop sonuçlarını ve balina işlemlerini, her saat kapanışında vadeli özeti bildirir. Aynı sinyal tekrar gönderilmez. Yalnızca bildirim — otomatik işlem açılmaz.</div>
+
+</div>
+
+<div class="panel">
+
+<h2>BITVAVO HESAP BAĞLANTISI</h2>
+
+<div class="row">
+
+<button id="bvBtn">BAKİYE OKUMA TESTİ</button>
+
+<span class="tag buy">YALNIZCA OKUMA</span>
+
+<small id="bvMeta"></small>
+
+</div>
+
+<table class="compact" style="margin-top:10px"><tbody id="bvStatus"><tr><td class="muted">Bitvavo durumu yükleniyor...</td></tr></tbody></table>
+
+<div class="note">Bağlantı sunucu tarafında, BITVAVO_API_KEY ve BITVAVO_API_SECRET ile imzalanmış istekle kurulur; anahtarlar tarayıcıya hiç gönderilmez. Sistem yalnızca bakiye ve hesap bilgisini okuyabilir: alım-satım ve para çekme kodu yoktur. Güvenlik için bakiye tutarları bu panelde gösterilmez; tutarları Telegram'da yalnızca sahip sohbetinde /bakiye komutuyla görebilirsiniz.</div>
 
 </div>
 
@@ -285,6 +349,10 @@ footer{text-align:center;color:#718879;padding:20px}
 <tr><td>İşlem modu</td><td>Sinyal / Demo</td></tr>
 
 <tr><td>Emir gönderimi</td><td class="green">YOK — yalnızca analiz</td></tr>
+
+<tr><td>Vadeli (Futures)</td><td class="green">Yalnızca sinyal ve takip — emir, kaldıraç ayarı yok</td></tr>
+
+<tr><td>Bitvavo API</td><td class="green">Yalnızca okuma — alım-satım ve para çekme KAPALI</td></tr>
 
 <tr><td>Risk kontrolü</td><td>Stop Loss / Take Profit</td></tr>
 
@@ -329,6 +397,8 @@ SYMBOLS, TIMEFRAMES, KLINE_LIMIT, parseKlines, closedOnly, analyzeCandles,
 groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
 fmtPrice, fmtUsd
 } from "./js/engine.js";
+
+import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL } from "./js/futures.js";
 
 const symbols=SYMBOLS;
 
@@ -763,6 +833,141 @@ $("tgMeta").textContent="Gönderilemedi.";
 }finally{btn.disabled=false;loadTelegram()}
 }
 
+// ---------- Bitvavo (read only) ----------
+
+function renderBitvavo(j){
+const c=j.check||{};
+const keys=j.keyConfigured&&j.secretConfigured?yesNo(true,"Tanımlı",""):yesNo(false,"",[!j.keyConfigured&&"API anahtarı",!j.secretConfigured&&"API secret"].filter(Boolean).join(" ve ")+" tanımlı değil");
+const conn=c.ok?yesNo(true,"Başarılı"+(c.latencyMs!=null?` (${c.latencyMs} ms)`:""),""):yesNo(false,"","Başarısız");
+const read=c.ok?`<span class="green">Okundu: ${c.assetCount} varlık, ${c.nonZeroCount} tanesinde bakiye var</span>`:`<span class="red">${esc(c.error||"Okunamadı")}</span>`+(c.errorCode!=null?` <small>(Bitvavo kodu ${c.errorCode})</small>`:"");
+$("bvStatus").innerHTML=
+`<tr><td>API bilgileri</td><td>${keys}</td></tr>`+
+`<tr><td>Bitvavo bağlantısı</td><td>${conn}</td></tr>`+
+`<tr><td>Bakiye okuma testi</td><td>${read}</td></tr>`+
+`<tr><td>Alım-satım</td><td class="green">KAPALI</td></tr>`+
+`<tr><td>Para çekme</td><td class="green">KAPALI</td></tr>`+
+`<tr><td>Son test</td><td>${c.checkedAt?dateTR(c.checkedAt):"—"}</td></tr>`;
+}
+
+async function loadBitvavo(){
+try{
+const r=await fetch("/api/bitvavo/status");
+if(!r.ok)throw Error();
+renderBitvavo(await r.json());
+}catch(e){
+$("bvStatus").innerHTML=`<tr><td class="red">Bitvavo durum servisine ulaşılamadı.</td></tr>`;
+}
+}
+
+async function testBitvavo(){
+const btn=$("bvBtn");
+btn.disabled=true;
+$("bvMeta").textContent="Test ediliyor...";
+try{
+const r=await fetch("/api/bitvavo/test",{method:"POST"});
+if(!r.ok)throw Error();
+const j=await r.json();
+renderBitvavo(j);
+$("bvMeta").textContent=j.cached?"Az önce test edildi; son sonuç gösteriliyor.":`Test edildi: ${timeTR(j.check.checkedAt)}`;
+}catch(e){
+$("bvMeta").textContent="Test yapılamadı.";
+}finally{btn.disabled=false}
+}
+
+// ---------- Binance Futures signals (server computed) ----------
+
+const rTxt=r=>r===null||r===undefined||!Number.isFinite(r)?"—":(r>0?"+":"")+r.toFixed(2)+"R";
+
+const rCls=r=>r>0?"green":r<0?"red":"";
+
+function futLevels(s,x,stop){
+const hit=i=>x.hits&&x.hits[i]?' <span class="hit">✓</span>':"";
+return `<table class="compact">
+<tr><td>Giriş</td><td class="num"><b>${fmtFut(s,x.entry)}</b></td></tr>
+<tr><td>TP1 <small>(R/K ${fmtRR(x.rr[0])})</small></td><td class="num">${fmtFut(s,x.tp1)}${hit(0)}</td></tr>
+<tr><td>TP2 <small>(R/K ${fmtRR(x.rr[1])})</small></td><td class="num">${fmtFut(s,x.tp2)}${hit(1)}</td></tr>
+<tr><td>TP3 <small>(R/K ${fmtRR(x.rr[2])})</small></td><td class="num">${fmtFut(s,x.tp3)}${hit(2)}</td></tr>
+<tr><td>Stop Loss</td><td class="num red">${fmtFut(s,stop??x.sl)}${stop!==undefined&&stop!==x.sl?' <small>(girişe çekildi)</small>':""}</td></tr>
+<tr><td>Risk</td><td class="num">${fmtFut(s,x.risk)} · %${x.riskPct.toFixed(2)}</td></tr>
+</table>`;
+}
+
+function futCard(s,tf,latest,open,price,mode){
+const head=`<h3>${s} / USDT <small>· ${tf==="15m"?"15 dk":"1 saat"}</small></h3>`;
+const reasons=list=>list&&list.length?`<ul class="reasons">${list.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>`:"";
+if(open){
+const live=openR(open,price);
+return `<div class="card">${head}
+<div class="signal ${open.dir==="LONG"?"green":"red"}">${open.dir} <small>· AKTİF</small></div>
+${futLevels(s,open,open.stop)}
+${reasons(open.reasons)}
+<div class="note">Sinyal: ${dateTR(open.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(open.validUntil)}'e kadar)${live!==null&&Number.isFinite(live)?` · Anlık: <span class="${rCls(live)}">${rTxt(live)}</span>`:""}</div>
+</div>`;
+}
+if(!latest)return `<div class="card">${head}<div class="muted">Henüz analiz edilmedi</div></div>`;
+if(latest.state==="VERI_YOK")return `<div class="card">${head}<div class="signal red">VERİ YOK</div>${reasons(latest.reasons)}<div class="note">Sinyal gönderilmez.</div></div>`;
+if(latest.state==="SIGNAL"&&latest.signal){
+const x=latest.signal;
+return `<div class="card">${head}
+<div class="signal ${x.dir==="LONG"?"green":"red"}">${x.dir}</div>
+${futLevels(s,x)}
+${reasons(x.reasons)}
+<div class="note">Sinyal: ${dateTR(x.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(x.validUntil)}'e kadar)${mode==="live"?" · canlı hesap (sunucu taraması henüz kaydetmedi)":""}</div>
+</div>`;
+}
+const a=latest.analysis;
+return `<div class="card">${head}
+<div class="signal">BEKLE</div>
+${reasons(latest.reasons)}
+${a?`<div class="note">Son kapanış ${fmtFut(s,a.close)} · RSI ${a.rsi.toFixed(1)} · ATR ${fmtFut(s,a.atr)} · mum ${dateTR(a.candleCloseTime+1)}</div>`:""}
+</div>`;
+}
+
+function futStatsBlock(title,st){
+const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
+return `<div class="note"><b>${title}</b></div><div class="stats">
+${statBox("Kapanan / açık",st.closed+" / "+st.open)}
+${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>`)}
+${statBox("Başarı oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
+${statBox("Toplam R",rTxt(st.closed?st.sumR:null),rCls(st.sumR))}
+${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`)}
+</div>`;
+}
+
+async function loadFutures(){
+try{
+const r=await fetch("/api/futures");
+if(!r.ok)throw Error();
+const j=await r.json();
+const src=j.source||{};
+$("futDot").className="dot "+(src.ok?"on":"off");
+const when=j.mode==="stored"?`son sunucu taraması ${dateTR(j.lastRun)}`:"canlı hesaplandı (sunucu taraması yayındaki sürümde 5 dakikada bir çalışır)";
+$("futSource").textContent=src.name?`${src.name} · ${when}${src.ok?"":" · bazı veriler alınamadı"}`:"Binance Futures verisine ulaşılamadı — sinyal üretilmiyor";
+for(const tf of ["15m","1h"]){
+$("fut-"+tf).innerHTML=symbols.map(s=>{
+const key=s+"-"+tf;
+const open=(j.open||[]).find(x=>x.symbol===s&&x.tf===tf);
+return futCard(s,tf,j.latest?.[key],open,j.prices?.[s]?.price,j.mode);
+}).join("");
+}
+const st=j.stats;
+$("futStats").innerHTML=st.overall.total?
+futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"]):
+`<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
+$("futRows").innerHTML=(j.history||[]).slice(0,50).map(x=>`<tr>
+<td>${dateTR(x.time)}</td><td>${x.symbol}</td><td>${x.tf}</td>
+<td><span class="tag ${x.dir==="LONG"?"buy":"sell"}">${x.dir}</span></td>
+<td class="num">${fmtFut(x.symbol,x.entry)}</td><td class="num">${fmtFut(x.symbol,x.sl)}</td>
+<td class="num">${fmtFut(x.symbol,x.tp1)} / ${fmtFut(x.symbol,x.tp2)} / ${fmtFut(x.symbol,x.tp3)}</td>
+<td>${esc(STATUS_LABEL[x.status]||x.status)}</td>
+<td class="num ${rCls(x.r)}">${rTxt(x.r)}</td><td class="num ${rCls(x.r)}">${(x.pnlPct??0).toFixed(2)}</td>
+</tr>`).join("");
+}catch(e){
+$("futDot").className="dot off";
+$("futSource").textContent="Vadeli sinyal servisine ulaşılamadı — sinyal gösterilmiyor";
+}
+}
+
 // ---------- Wiring ----------
 
 $("analyzeBtn").addEventListener("click",analyzeAll);
@@ -774,6 +979,8 @@ $("whaleFilter").addEventListener("change",renderWhales);
 $("aiBtn").addEventListener("click",generateCommentary);
 
 $("tgBtn").addEventListener("click",sendTelegram);
+
+$("bvBtn").addEventListener("click",testBitvavo);
 
 loadPrices();
 
@@ -789,6 +996,10 @@ loadPerformance();
 
 loadTelegram();
 
+loadBitvavo();
+
+loadFutures();
+
 setInterval(loadPrices,10000);
 
 setInterval(renderLivePrices,1000);
@@ -802,6 +1013,10 @@ setInterval(loadWhaleHistory,5*60000);
 setInterval(loadPerformance,5*60000);
 
 setInterval(loadTelegram,5*60000);
+
+setInterval(loadBitvavo,5*60000);
+
+setInterval(loadFutures,60000);
 
 </script>
 
