@@ -1,7 +1,121 @@
-// Dashboard sign-in (Netlify Identity through /api/auth/*). The panel's data endpoints answer 401/403
-// without a session, so nothing is loaded until ensureSignedIn() resolves.
+// Dashboard sign-in (Netlify Identity). The panel's data endpoints answer 401/403 without a session with the
+// admin role (checked on the server, /api/auth/me), so nothing is loaded until ensureSignedIn() resolves.
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// Netlify Identity (GoTrue) is called from the browser, same origin. The production site is behind
+// Netlify's site protection: the browser has passed it, but a server function calling the site's own
+// /.netlify/identity URL has not and receives 401. Server-side login/recovery therefore never reached
+// Identity (and no reset email was sent). The session is the same nf_jwt / nf_refresh cookie pair the
+// Netlify edge verifies; the panel APIs still check the admin role on the server.
+const IDENTITY = "/.netlify/identity";
+
+async function identity(path, { method = "POST", json, form, token } = {}) {
+  const headers = { accept: "application/json" };
+  let body;
+  if (json) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(json);
+  } else if (form) {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    body = new URLSearchParams(form).toString();
+  }
+  if (token) headers.authorization = `Bearer ${token}`;
+  const r = await fetch(IDENTITY + path, { method, headers, body, credentials: "same-origin", cache: "no-store" });
+  const isJson = (r.headers.get("content-type") ?? "").includes("json");
+  const data = isJson ? await r.json().catch(() => ({})) : {};
+  // A non-JSON answer comes from the site-protection gate (Netlify login expired), not from Identity.
+  return { ok: r.ok && isJson, status: r.status, gate: !isJson, data };
+}
+
+const ERR = {
+  gate: "Site erişim oturumu sona ermiş. Sayfayı yenileyip Netlify girişini tekrar yapın.",
+  token: "Bağlantı geçersiz, kullanılmış veya süresi dolmuş. Yeni bir şifre sıfırlama bağlantısı isteyin.",
+  rate: "Kısa süre içinde çok fazla deneme yapıldı. Önceki e-postayı kontrol edin veya 15 dakika sonra tekrar deneyin.",
+  weak: "Şifre kabul edilmedi. En az 8 karakterli, daha güçlü bir şifre seçin.",
+  generic: "Kimlik doğrulama şu anda yapılamıyor. Biraz sonra tekrar deneyin.",
+};
+
+function errorText(r, fallback = ERR.generic) {
+  if (r.gate) return ERR.gate;
+  if (r.status === 429) return ERR.rate;
+  const m = String(r.data?.error_description ?? r.data?.msg ?? r.data?.error ?? "");
+  if (/not confirmed/i.test(m)) return "E-posta adresi henüz onaylanmadı. Davet veya onay e-postasındaki bağlantıyı açın.";
+  return fallback;
+}
+
+// Session cookies: same names and attributes as @netlify/identity in the browser.
+const cookie = (name) => {
+  const m = new RegExp(`(?:^|; )${name}=([^;]*)`).exec(document.cookie);
+  return m ? decodeURIComponent(m[1]) : null;
+};
+function setSession(t) {
+  document.cookie = `nf_jwt=${encodeURIComponent(t.access_token)}; path=/; secure; samesite=lax`;
+  if (t.refresh_token) document.cookie = `nf_refresh=${encodeURIComponent(t.refresh_token)}; path=/; secure; samesite=lax`;
+}
+function clearSession() {
+  for (const n of ["nf_jwt", "nf_refresh"]) document.cookie = `${n}=; path=/; secure; samesite=lax; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+function jwtExp(jwt) {
+  try {
+    return JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Renews the access token well before it expires (the server cannot reach Identity behind site protection).
+async function refreshIfNeeded(marginS = 600) {
+  const jwt = cookie("nf_jwt");
+  const refresh = cookie("nf_refresh");
+  if (!jwt || !refresh || jwtExp(jwt) - Date.now() / 1000 > marginS) return;
+  const r = await identity("/token", { form: { grant_type: "refresh_token", refresh_token: refresh } }).catch(() => null);
+  if (r?.ok && r.data.access_token) setSession(r.data);
+  else if (r && !r.gate && (r.status === 400 || r.status === 401)) clearSession();
+}
+
+// ── Identity flows (exported for tests). Each resolves to { ok, error? } and stores the session on success.
+export async function signIn(email, password) {
+  const r = await identity("/token", { form: { grant_type: "password", username: String(email).trim(), password: String(password) } });
+  if (r.ok && r.data.access_token) {
+    setSession(r.data);
+    return { ok: true };
+  }
+  const bad = !r.gate && (r.status === 400 || r.status === 401) && !/not confirmed/i.test(String(r.data?.error_description ?? ""));
+  return { ok: false, error: bad ? "E-posta veya şifre hatalı." : errorText(r) };
+}
+
+export const RECOVERY_SENT =
+  "Bu adrese kayıtlı bir hesap varsa sıfırlama bağlantısı gönderildi. Gelen kutusunu ve Gereksiz (Junk) klasörünü kontrol edin; gönderen no-reply@netlify.com olabilir.";
+
+export async function requestRecovery(email) {
+  const r = await identity("/recover", { json: { email: String(email).trim() } });
+  // 404 (no such account) gets the same answer as success, so the form does not reveal which addresses exist.
+  if (r.ok || (!r.gate && r.status === 404)) return { ok: true, message: RECOVERY_SENT };
+  return { ok: false, error: errorText(r, "Sıfırlama bağlantısı gönderilemedi. Biraz sonra tekrar deneyin.") };
+}
+
+// state keeps the session from the one-time recovery link, so a rejected password can be retried.
+export async function resetPassword(token, password, state = {}) {
+  if (String(password).length < 8) return { ok: false, error: "Şifre en az 8 karakter olmalı." };
+  if (!state.session) {
+    const v = await identity("/verify", { json: { token, type: "recovery" } });
+    if (!v.ok || !v.data.access_token) return { ok: false, error: v.gate || v.status === 429 ? errorText(v) : ERR.token };
+    state.session = v.data;
+  }
+  const u = await identity("/user", { method: "PUT", json: { password: String(password) }, token: state.session.access_token });
+  if (!u.ok) return { ok: false, error: u.status === 422 ? ERR.weak : errorText(u, "Yeni şifre kaydedilemedi. Tekrar deneyin.") };
+  setSession(state.session);
+  return { ok: true };
+}
+
+export async function acceptInvitation(token, password) {
+  if (String(password).length < 8) return { ok: false, error: "Şifre en az 8 karakter olmalı." };
+  const r = await identity("/verify", { json: { token, password: String(password), type: "signup" } });
+  if (!r.ok || !r.data.access_token) return { ok: false, error: r.gate || r.status === 429 ? errorText(r) : r.status === 422 ? ERR.weak : ERR.token };
+  setSession(r.data);
+  return { ok: true };
+}
 
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
@@ -61,8 +175,8 @@ function showLogin(note = "") {
     note,
   );
   onSubmit("f-login", async (fd) => {
-    const r = await post("/api/auth/login", { email: fd.get("email"), password: fd.get("password") });
-    if (!r.ok) return msg(r.data.error ?? "Giriş yapılamadı.", true);
+    const r = await signIn(fd.get("email"), fd.get("password"));
+    if (!r.ok) return msg(r.error, true);
     location.reload();
   });
   $("to-recover").addEventListener("click", (e) => {
@@ -81,8 +195,8 @@ function showRecoverRequest() {
     <p class="note"><a href="#" id="to-login">Girişe dön</a></p>`,
   );
   onSubmit("f-rr", async (fd) => {
-    const r = await post("/api/auth/recover-request", { email: fd.get("email") });
-    msg(r.ok ? "Bu adrese kayıtlı bir hesap varsa sıfırlama bağlantısı gönderildi." : (r.data.error ?? "Gönderilemedi."), !r.ok);
+    const r = await requestRecovery(fd.get("email"));
+    msg(r.ok ? r.message : r.error, !r.ok);
   });
   $("to-login").addEventListener("click", (e) => {
     e.preventDefault();
@@ -100,10 +214,12 @@ function showSetPassword(kind, token) {
       <button type="submit">Kaydet ve giriş yap</button>
     </form>`,
   );
+  const state = {};
   onSubmit("f-pw", async (fd) => {
-    if (fd.get("password") !== fd.get("password2")) return msg("Şifreler aynı değil.", true);
-    const r = await post(kind === "invite" ? "/api/auth/invite" : "/api/auth/recover", { token, password: fd.get("password") });
-    if (!r.ok) return msg(r.data.error ?? "Kaydedilemedi.", true);
+    const password = String(fd.get("password"));
+    if (password !== fd.get("password2")) return msg("Şifreler aynı değil.", true);
+    const r = kind === "invite" ? await acceptInvitation(token, password) : await resetPassword(token, password, state);
+    if (!r.ok) return msg(r.error, true);
     location.reload();
   });
 }
@@ -119,7 +235,10 @@ function showForbidden(email) {
 }
 
 async function logout() {
+  const jwt = cookie("nf_jwt");
+  if (jwt) await identity("/logout", { token: jwt }).catch(() => {});
   await post("/api/auth/logout").catch(() => {});
+  clearSession();
   location.reload();
 }
 
@@ -165,13 +284,23 @@ export async function ensureSignedIn() {
   else if (recovery) showSetPassword("recover", recovery);
   else {
     if (confirmation) {
-      const r = await post("/api/auth/confirm", { token: confirmation }).catch(() => ({ ok: false, data: {} }));
-      showLogin(r.ok ? "E-posta adresin onaylandı. Şimdi giriş yapabilirsin." : (r.data?.error ?? "Onay bağlantısı geçersiz."));
+      const r = await identity("/verify", { json: { token: confirmation, type: "signup" } }).catch(() => ({ ok: false, gate: false, data: {} }));
+      if (r.ok && r.data.access_token) {
+        setSession(r.data);
+        return location.reload();
+      }
+      showLogin(r.gate ? ERR.gate : "Onay bağlantısı geçersiz veya kullanılmış.");
     } else {
+      await refreshIfNeeded();
       const r = await fetch("/api/auth/me", { cache: "no-store" }).catch(() => null);
       const me = r && r.ok ? await r.json().catch(() => null) : null;
       if (me?.panelAccess) {
         installFetchGuard();
+        setInterval(() => refreshIfNeeded().catch(() => {}), 4 * 60_000);
+        // iPhone Safari pauses timers in the background: renew as soon as the tab is visible again.
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") refreshIfNeeded().catch(() => {});
+        });
         document.body.classList.add("authed");
         addLogoutButton(me.email);
         return me;
