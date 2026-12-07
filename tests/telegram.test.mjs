@@ -76,7 +76,7 @@ function mockBinance() {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     const u = String(url);
-    if (u.includes("/api/v3/klines")) {
+    if (u.includes("/api/v3/klines") || u.includes("/fapi/v1/klines")) {
       const interval = new URL(u).searchParams.get("interval") === "1h" ? 3600_000 : 900_000;
       const end = Math.floor(Date.now() / interval) * interval;
       const rows = [];
@@ -87,6 +87,7 @@ function mockBinance() {
       }
       return Response.json(rows);
     }
+    if (u.includes("/fapi/v1/ticker/price")) return Response.json({ symbol: new URL(u).searchParams.get("symbol"), price: "100.2", time: Date.now() - 1000 });
     if (u.includes("/api/v3/ticker/24hr")) return Response.json([{ symbol: "BTCUSDT", lastPrice: "100", priceChangePercent: "1.5", quoteVolume: "1" }]);
     if (u.includes("api.telegram.org")) throw new Error("real Telegram must not be called in tests");
     return real(url, init);
@@ -269,7 +270,8 @@ test("panel send goes to TELEGRAM_CHAT_ID with a cooldown", async () => {
     const r1 = await bot.sendPanelSignals(now, tg);
     assert.equal(r1.ok, true);
     assert.equal(tg.sent()[0].body.chat_id, OWNER);
-    assert.match(tg.sent()[0].body.text, /PANEL SİNYALLERİ/);
+    assert.match(tg.sent()[0].body.text, /PANEL — VADELİ SİNYALLER/);
+    assert.match(tg.sent()[0].body.text, /⏱ 15 dk[\s\S]*⏱ 1 saat/);
     const r2 = await bot.sendPanelSignals(now + 10_000, tg);
     assert.equal(r2.ok, false);
     assert.equal(r2.status, 429);

@@ -1,0 +1,380 @@
+// Binance Futures signal engine tests: level math, data guards, tracking, stats, collector
+// de-duplication and Telegram messages. Binance and Telegram are faked; Blobs runs locally.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BlobsServer } from "@netlify/blobs/server";
+import { analyzeCandles, parseKlines } from "../public/js/engine.js";
+import {
+  checkCandles,
+  evaluateFutures,
+  futuresLevels,
+  futuresStats,
+  newFuturesRecord,
+  reverseFutures,
+  roundToTick,
+  trackFutures,
+  VALIDITY_MS,
+} from "../public/js/futures.js";
+
+const OWNER = 999888777;
+let server, dir, fut, bot, fmt, store;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "blobs-fut-"));
+  server = new BlobsServer({ directory: dir, token: "local", port: 0 });
+  const { port } = await server.start();
+  const url = `http://localhost:${port}`;
+  process.env.NETLIFY_BLOBS_CONTEXT = Buffer.from(
+    JSON.stringify({ edgeURL: url, uncachedEdgeURL: url, siteID: "test-site", token: "local" }),
+  ).toString("base64");
+  process.env.TELEGRAM_CHAT_ID = String(OWNER);
+  process.env.TELEGRAM_BOT_TOKEN = "123456789:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz";
+  fut = await import("../netlify/lib/futures.mts");
+  bot = await import("../netlify/lib/telegram-bot.mts");
+  fmt = await import("../netlify/lib/futures-format.mts");
+  store = await import("../netlify/lib/store.mts");
+});
+
+after(async () => {
+  await server?.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function reset() {
+  const { blobs } = await store.store().list();
+  await Promise.all(blobs.map((b) => store.store().delete(b.key)));
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic market: deterministic random walk; finds the first candle where LONG appears.
+// ---------------------------------------------------------------------------
+
+const M15 = 900_000;
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
+function makeRaw(n, { seed = 7, start = 100, drift = 0.0004, t0 = 1_700_000_000_000 - (1_700_000_000_000 % M15) } = {}) {
+  const r = rng(seed);
+  const raw = [];
+  let p = start;
+  for (let i = 0; i < n; i++) {
+    const o = p;
+    p = o * (1 + drift + (r() - 0.5) * 0.01);
+    const hi = Math.max(o, p) * (1 + r() * 0.002);
+    const lo = Math.min(o, p) * (1 - r() * 0.002);
+    const vol = 100 + r() * 100 + (r() < 0.15 ? 200 : 0);
+    const ot = t0 + i * M15;
+    raw.push([ot, String(o), String(hi), String(lo), String(p), String(vol), ot + M15 - 1, String(vol * p), 100, String(vol / 2), String((vol * p) / 2), "0"]);
+  }
+  return raw;
+}
+
+const FULL_RAW = makeRaw(1400);
+const FULL = parseKlines(FULL_RAW);
+// First index i (≥ 1000) where the candle closing at i-1 turns LONG after a non-LONG candle.
+const LONG_AT = (() => {
+  for (let i = 1000; i < FULL.length; i++) {
+    const a = analyzeCandles(FULL.slice(i - 1000, i));
+    const p = analyzeCandles(FULL.slice(i - 1000, i - 1));
+    if (a.direction === "LONG" && p.direction !== "LONG") return i;
+  }
+  throw new Error("no LONG signal in synthetic data");
+})();
+const SIG_CANDLES = FULL.slice(LONG_AT - 1000, LONG_AT);
+const SIG_LAST = SIG_CANDLES[SIG_CANDLES.length - 1];
+const SIG_NOW = SIG_LAST.closeTime + 1 + 60_000; // one minute after the candle closed
+
+// ---------------------------------------------------------------------------
+// Level math
+// ---------------------------------------------------------------------------
+
+test("tick rounding", () => {
+  assert.equal(roundToTick(47809.94, "0.10"), 47809.9);
+  assert.equal(roundToTick(47809.99, "0.10", "down"), 47809.9);
+  assert.equal(roundToTick(0.51231, "0.0001", "up"), 0.5124);
+  assert.equal(roundToTick(61.855, "0.01", "down"), 61.85);
+});
+
+test("LONG levels: SL below, TP1<TP2<TP3 above, R/R from rounded prices", () => {
+  const l = futuresLevels("BTC", "LONG", 47809.9, 150, 47500, 48000);
+  // risk = 47809.9 − (47500 − 75) = 384.9 (2.57 ATR, inside 1–3 ATR)
+  assert.deepEqual([l.entry, l.sl, l.tp1, l.tp2, l.tp3], [47809.9, 47425, 48194.8, 48579.7, 48964.6]);
+  assert.equal(l.risk, 384.9);
+  assert.deepEqual(l.rr, [1, 2, 3]);
+  assert.equal(l.riskPct, 0.8051);
+});
+
+test("SHORT levels: SL above, targets below; risk clamped to 1–3 ATR", () => {
+  // Swing high very close → risk clamped up to 1 ATR (0.004).
+  const s = futuresLevels("XRP", "SHORT", 0.5123, 0.004, 0.505, 0.5125);
+  assert.deepEqual([s.entry, s.sl, s.tp1, s.tp2, s.tp3], [0.5123, 0.5163, 0.5083, 0.5043, 0.5003]);
+  for (const [i, k] of [1, 2, 3].entries()) assert.equal(s.rr[i], k);
+  // Swing high far away → risk clamped down to 3 ATR.
+  const far = futuresLevels("ETH", "SHORT", 1500, 10, 1400, 1600);
+  assert.equal(far.sl, 1530);
+  assert.equal(far.tp3, 1410);
+  assert.equal(futuresLevels("ETH", "BEKLE", 1500, 10, 1400, 1600), null);
+});
+
+// ---------------------------------------------------------------------------
+// Data guards
+// ---------------------------------------------------------------------------
+
+test("candles must be fresh, continuous and complete", () => {
+  assert.equal(checkCandles(SIG_CANDLES, "15m", SIG_NOW).ok, true);
+  assert.match(checkCandles(SIG_CANDLES, "15m", SIG_NOW + 2 * M15).reason, /eski/);
+  const gap = SIG_CANDLES.filter((_, i) => i !== 990);
+  assert.match(checkCandles(gap, "15m", SIG_NOW).reason, /boşluk/);
+  assert.match(checkCandles(SIG_CANDLES.slice(-100), "15m", SIG_NOW).reason, /eksik/);
+});
+
+test("signal on the first LONG candle, with real-price levels and reasons", () => {
+  const price = { price: SIG_LAST.close, time: SIG_NOW - 2000 };
+  const ev = evaluateFutures("SOL", "15m", SIG_CANDLES, price, SIG_NOW);
+  assert.equal(ev.state, "SIGNAL");
+  const s = ev.signal;
+  assert.equal(s.dir, "LONG");
+  assert.ok(s.sl < s.entry && s.entry < s.tp1 && s.tp1 < s.tp2 && s.tp2 < s.tp3);
+  assert.equal(s.validUntil - s.time, VALIDITY_MS["15m"]);
+  assert.equal(s.reasons.length, 5);
+  assert.match(s.reasons[0], /EMA 50 .* > EMA 200/);
+});
+
+test("no signal when the price is stale, has drifted, or the candle is too old; BEKLE explains why", () => {
+  const stale = evaluateFutures("SOL", "15m", SIG_CANDLES, { price: SIG_LAST.close, time: SIG_NOW - 120_000 }, SIG_NOW);
+  assert.equal(stale.state, "VERI_YOK");
+  assert.equal(evaluateFutures("SOL", "15m", SIG_CANDLES, null, SIG_NOW).state, "VERI_YOK");
+  const a = analyzeCandles(SIG_CANDLES);
+  const drift = evaluateFutures("SOL", "15m", SIG_CANDLES, { price: SIG_LAST.close + a.atr, time: SIG_NOW - 1000 }, SIG_NOW);
+  assert.equal(drift.state, "BEKLE");
+  assert.match(drift.reasons[0], /uzaklaştı/);
+  const late = SIG_LAST.closeTime + 11 * 60_000;
+  assert.equal(evaluateFutures("SOL", "15m", SIG_CANDLES, { price: SIG_LAST.close, time: late }, late).state, "BEKLE");
+  // The candle after the signal still LONG → persisting conditions, no repeat signal.
+  const next = FULL.slice(LONG_AT - 999, LONG_AT + 1);
+  const nextNow = next[next.length - 1].closeTime + 60_001;
+  const n = evaluateFutures("SOL", "15m", next, { price: next[next.length - 1].close, time: nextNow - 1000 }, nextNow);
+  assert.notEqual(n.state, "SIGNAL");
+  assert.ok(n.reasons.length > 0);
+});
+
+// ---------------------------------------------------------------------------
+// Tracking and stats
+// ---------------------------------------------------------------------------
+
+const baseSignal = (dir = "LONG") => ({
+  id: `BTC-15m-1-${dir}`,
+  symbol: "BTC",
+  tf: "15m",
+  dir,
+  ...(dir === "LONG"
+    ? { entry: 100, sl: 98, tp1: 102, tp2: 104, tp3: 106 }
+    : { entry: 100, sl: 102, tp1: 98, tp2: 96, tp3: 94 }),
+  risk: 2,
+  riskPct: 2,
+  rr: [1, 2, 3],
+  time: 1_000_030_000, // entry inside the minute starting at 1_000_020_000
+  validUntil: 1_000_030_000 + VALIDITY_MS["15m"],
+  candleCloseTime: 1_000_019_999,
+  reasons: [],
+});
+const m1 = (i, o, h, l, c) => ({ openTime: 1_000_020_000 + i * 60_000, closeTime: 1_000_020_000 + i * 60_000 + 59_999, open: o, high: h, low: l, close: c });
+
+test("LONG: TP1 → TP2 → TP3 closes at +2R with events", () => {
+  const rec = newFuturesRecord(baseSignal());
+  // Minute 0 contains the entry and is ignored even though it touched the stop.
+  const ev = trackFutures(rec, [m1(0, 100, 100, 97, 100), m1(1, 100, 102.5, 99.5, 102), m1(2, 102, 104.2, 101, 104), m1(3, 104, 106.1, 103, 106)]);
+  assert.deepEqual(ev.map((e) => e.type), ["TP1", "TP2", "TP3"]);
+  assert.equal(rec.status, "TP3");
+  assert.equal(rec.r, 2);
+  assert.equal(rec.pnlPct, 4);
+});
+
+test("LONG: TP1 then back to entry → +0.33R; stop first → −1R; same candle stop+TP1 → stop", () => {
+  const a = newFuturesRecord(baseSignal());
+  trackFutures(a, [m1(1, 100, 102.1, 100.5, 101), m1(2, 101, 101.5, 99.9, 100)]);
+  assert.equal(a.status, "BE_TP1");
+  assert.equal(a.r, 0.3333);
+  assert.equal(a.stop, 100);
+
+  const b = newFuturesRecord(baseSignal());
+  const ev = trackFutures(b, [m1(1, 100, 101, 97.9, 98)]);
+  assert.equal(b.status, "SL");
+  assert.equal(b.r, -1);
+  assert.deepEqual(ev.map((e) => e.type), ["SL"]);
+
+  const c = newFuturesRecord(baseSignal());
+  trackFutures(c, [m1(1, 100, 102.5, 97.5, 100)]);
+  assert.equal(c.status, "SL");
+  assert.equal(c.r, -1);
+});
+
+test("SHORT: TP2 then entry → +1R; expiry closes at market; reverse", () => {
+  const a = newFuturesRecord(baseSignal("SHORT"));
+  trackFutures(a, [m1(1, 100, 100.5, 97.9, 98), m1(2, 98, 98.5, 95.9, 96), m1(3, 96, 100.1, 96, 100)]);
+  assert.equal(a.status, "BE_TP2");
+  assert.equal(a.r, 1);
+
+  const b = newFuturesRecord(baseSignal("SHORT"));
+  const exp = b.validUntil;
+  trackFutures(b, [{ openTime: exp - 60_000, closeTime: exp, open: 99, high: 99.5, low: 98.5, close: 99 }]);
+  assert.equal(b.status, "EXPIRED");
+  assert.equal(b.r, 0.5); // (100 − 99) / 2
+
+  const c = newFuturesRecord(baseSignal());
+  reverseFutures(c, 99, 2_000_000_000);
+  assert.equal(c.status, "REVERSED");
+  assert.equal(c.r, -0.5);
+});
+
+test("stats: wins, losses and success rate", () => {
+  const recs = [
+    { status: "TP3", r: 2, pnlPct: 4, hits: [true, true, true] },
+    { status: "SL", r: -1, pnlPct: -2, hits: [false, false, false] },
+    { status: "BE_TP1", r: 0.3333, pnlPct: 0.67, hits: [true, false, false] },
+    { status: "OPEN", r: null, hits: [false, false, false] },
+  ];
+  const st = futuresStats(recs);
+  assert.equal(st.closed, 3);
+  assert.equal(st.open, 1);
+  assert.equal(st.wins, 2);
+  assert.equal(st.losses, 1);
+  assert.equal(st.sl, 1);
+  assert.equal(st.tp1, 2);
+  assert.equal(st.tp3, 1);
+  assert.ok(Math.abs(st.winRate - 2 / 3) < 1e-9);
+  assert.ok(Math.abs(st.sumR - 1.3333) < 1e-9);
+});
+
+// ---------------------------------------------------------------------------
+// Collector: fallback, de-duplication, missing data
+// ---------------------------------------------------------------------------
+
+function fakeBinance({ priceAge = 2000, now, blockFapi = true } = {}) {
+  const calls = [];
+  const f = async (url) => {
+    url = String(url);
+    calls.push(url);
+    if (blockFapi && url.startsWith("https://fapi.binance.com")) return new Response('{"code":0,"msg":"restricted"}', { status: 451 });
+    const u = new URL(url);
+    const sym = u.searchParams.get("symbol");
+    if (u.pathname === "/fapi/v1/ticker/price") {
+      return Response.json({ symbol: sym, price: String(SIG_LAST.close), time: now - priceAge });
+    }
+    if (u.pathname === "/fapi/v1/klines") {
+      const interval = u.searchParams.get("interval");
+      if (sym === "SOLUSDT" && interval === "15m") return Response.json(FULL_RAW.slice(LONG_AT - 1000, LONG_AT));
+      return Response.json([]);
+    }
+    return new Response("nf", { status: 404 });
+  };
+  f.calls = calls;
+  return f;
+}
+
+test("collector: fapi 451 falls back to www.binance.com, records one signal, never repeats it", async () => {
+  await reset();
+  const f = fakeBinance({ now: SIG_NOW });
+  const r1 = await fut.runFutures(SIG_NOW, fut.createFuturesApi(f));
+  assert.equal(r1.doc.source.name, "Binance Futures (www.binance.com)");
+  assert.deepEqual(r1.events.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`), ["SOL-15m:NEW"]);
+  assert.equal(r1.doc.records.length, 1);
+  assert.equal(r1.doc.latest["BTC-15m"].state, "VERI_YOK", "missing data is reported, no signal");
+  assert.ok(f.calls.every((u) => !/\/order|withdraw|listenKey|signature=/.test(u)), "only public market data");
+
+  // Same candle again (forced re-evaluation) → already sent.
+  const r2 = await fut.runFutures(SIG_NOW + 1000, fut.createFuturesApi(f));
+  assert.deepEqual(r2.events.filter((e) => e.type === "NEW"), []);
+  assert.equal(r2.doc.records.length, 1);
+  const doc = await fut.readFuturesDoc(true);
+  doc.lastCandle["SOL-15m"] = 0;
+  await store.writeJSON("futures/signals", doc);
+  const r3 = await fut.runFutures(SIG_NOW + 2000, fut.createFuturesApi(f));
+  assert.equal(r3.doc.records.length, 1);
+  assert.match(r3.doc.latest["SOL-15m"].reasons[0], /zaten gönderildi/);
+});
+
+test("collector: stale futures price → no signal is recorded", async () => {
+  await reset();
+  const r = await fut.runFutures(SIG_NOW, fut.createFuturesApi(fakeBinance({ now: SIG_NOW, priceAge: 5 * 60_000 })));
+  assert.equal(r.events.length, 0);
+  assert.equal(r.doc.records.length, 0);
+  assert.equal(r.doc.latest["SOL-15m"].state, "VERI_YOK");
+});
+
+// ---------------------------------------------------------------------------
+// Telegram
+// ---------------------------------------------------------------------------
+
+function fakeTelegram() {
+  const calls = [];
+  const tg = async (method, body = {}) => {
+    calls.push({ method, body });
+    if (method === "getMe") return { username: "EminAITrading2026Bot" };
+    return true;
+  };
+  tg.sent = () => calls.filter((c) => c.method === "sendMessage");
+  return tg;
+}
+
+test("Telegram signal message contains every mandatory field", () => {
+  const rec = newFuturesRecord({ ...baseSignal("SHORT"), reasons: ["EMA 50 < EMA 200: düşüş trendi"] });
+  const msg = fmt.futuresSignalMessage(rec, futuresStats([]));
+  for (const re of [/BTC\/USDT · SHORT/, /15 dk/, /Giriş: <b>100\.00<\/b>/, /TP1: <b>98\.00<\/b>/, /TP2: <b>96\.00<\/b>/, /TP3: <b>94\.00<\/b>/, /Stop Loss: <b>102\.00<\/b>/, /Risk\/Kazanç: TP1 1:1\.00 · TP2 1:2\.00 · TP3 1:3\.00/, /Sinyal nedeni/, /düşüş trendi/, /Sinyal zamanı/, /Geçerlilik: <b>4 saat<\/b>/, /otomatik işlem açılmaz/]) {
+    assert.match(msg, re);
+  }
+});
+
+test("Telegram: futures signals replace spot change alerts and respect /zaman", async () => {
+  await reset();
+  const tg = fakeTelegram();
+  const rec15 = newFuturesRecord(baseSignal("LONG"));
+  const rec1h = newFuturesRecord({ ...baseSignal("SHORT"), id: "ETH-1h-x", symbol: "ETH", tf: "1h" });
+  const futures = { events: [{ type: "NEW", rec: rec15 }, { type: "NEW", rec: rec1h }], records: [rec15, rec1h], latest: {}, prices: {} };
+  const now = 1_700_000_000_000;
+  // Spot baseline + change: not pushed when futures signals are active.
+  const spot = (d, t) => ({ "BTC-15m": { direction: d, entry: 1, candleOpenTime: t, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 } });
+  await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: spot("BEKLE", 1), futures: { ...futures, events: [] } }, now, tg);
+  const r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: spot("LONG", 2), futures }, now, tg);
+  assert.deepEqual(r.signalChanges, []);
+  assert.deepEqual(r.futuresEvents, ["BTC-15m:NEW", "ETH-1h:NEW"]);
+  const texts = tg.sent().map((m) => m.body.text);
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /VADELİ SİNYAL — BTC\/USDT · LONG/);
+  assert.match(texts[1], /VADELİ SİNYAL — ETH\/USDT · SHORT/);
+  assert.ok(!texts.some((t) => /SİNYAL DEĞİŞİMİ/.test(t)));
+
+  // Owner limits alerts to 1h → only the 1h event.
+  await bot.handleUpdate({ message: { chat: { id: OWNER, type: "private" }, text: "/zaman 1h" } }, tg);
+  const tg2 = fakeTelegram();
+  const ev = { type: "TP1", rec: { ...rec15, hits: [true, false, false] } };
+  const ev2 = { type: "SL", rec: { ...rec1h, status: "SL", r: -1, pnlPct: -2, exit: 102 } };
+  await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [ev, ev2] } }, now, tg2);
+  const t2 = tg2.sent().map((m) => m.body.text);
+  assert.equal(t2.length, 1);
+  assert.match(t2[0], /Stop Loss oldu/);
+  assert.match(t2[0], /Sonuç: <b>STOP<\/b> · -1\.00R/);
+});
+
+test("Telegram /performans and /vadeli overview", async () => {
+  await reset();
+  const done = { ...newFuturesRecord(baseSignal()), status: "TP3", r: 2, pnlPct: 4, hits: [true, true, true] };
+  const open = newFuturesRecord({ ...baseSignal("SHORT"), id: "XRP-1h-y", symbol: "XRP", tf: "1h", entry: 0.5, sl: 0.51, tp1: 0.49, tp2: 0.48, tp3: 0.47, risk: 0.01 });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [done, open], trackingSince: 1 });
+  const tg = fakeTelegram();
+  await bot.handleUpdate({ message: { chat: { id: 5, type: "private" }, text: "/performans" } }, tg);
+  const perf = tg.sent()[0].body.text;
+  assert.match(perf, /VADELİ SİNYAL PERFORMANSI/);
+  assert.match(perf, /✅ 1 kazanç · ❌ 0 kayıp · başarı %100/);
+
+  const ov = fmt.futuresOverviewMessage({ "BTC-15m": { state: "BEKLE", reasons: ["RSI 72: aşırı alım (≥70)"] }, "ETH-15m": { state: "VERI_YOK", reasons: ["Mum verisi eski"] } }, [open], { XRP: { price: 0.495 } });
+  assert.match(ov, /BTC BEKLE<\/b> — RSI 72/);
+  assert.match(ov, /ETH<\/b> VERİ YOK — Mum verisi eski/);
+  assert.match(ov, /XRP SHORT<\/b> \(aktif\) · giriş 0\.5000/);
+  assert.match(ov, /anlık \+0\.50R/);
+});
