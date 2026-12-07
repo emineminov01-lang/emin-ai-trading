@@ -220,11 +220,22 @@ test("LONG: TP1 then back to entry → +0.33R; stop first → −1R; same candle
   assert.equal(c.r, -1);
 });
 
-test("SHORT: TP2 then entry → +1R; expiry closes at market; reverse", () => {
+test("SHORT: TP2 then profit-protection stop at TP1 → +1.33R; expiry closes at market; reverse", () => {
   const a = newFuturesRecord(baseSignal("SHORT"));
-  trackFutures(a, [m1(1, 100, 100.5, 97.9, 98), m1(2, 98, 98.5, 95.9, 96), m1(3, 96, 100.1, 96, 100)]);
-  assert.equal(a.status, "BE_TP2");
-  assert.equal(a.r, 1);
+  const ev = trackFutures(a, [m1(1, 100, 100.5, 97.9, 98), m1(2, 98, 98.5, 95.9, 96), m1(3, 96, 100.1, 96, 100)]);
+  assert.deepEqual(ev.map((e) => e.type), ["TP1", "TP2", "PS_TP2"]);
+  assert.equal(ev[0].stop, 100); // TP1 → stop to entry
+  assert.equal(ev[1].stop, 98); // TP2 → stop to TP1
+  assert.equal(a.status, "PS_TP2");
+  assert.equal(a.exit, 98);
+  assert.equal(a.r, 1.3333); // 1/3·1R + 1/3·2R + 1/3·1R
+
+  // Records whose TP2 happened before the profit-protection rule keep their stop at entry.
+  const legacy = newFuturesRecord(baseSignal("SHORT"));
+  Object.assign(legacy, { hits: [true, true, false], stop: legacy.entry });
+  trackFutures(legacy, [m1(1, 97, 100.1, 96.5, 100)]);
+  assert.equal(legacy.status, "BE_TP2");
+  assert.equal(legacy.r, 1);
 
   const b = newFuturesRecord(baseSignal("SHORT"));
   const exp = b.validUntil;

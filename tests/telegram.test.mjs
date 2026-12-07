@@ -187,12 +187,17 @@ test("whale buy/sell alerts respect thresholds, age and personal minimum", async
   let r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg);
   assert.equal(r.whaleAlerts, 2);
   const text = tg.sent()[0].body.text;
-  assert.match(text, /BALİNA HAREKETLERİ/);
-  assert.match(text, /🟢 ALIM <b>BTC<\/b>/);
-  assert.match(text, /🔴 SATIŞ <b>SOL<\/b>/);
-  assert.doesNotMatch(text, /ALIM <b>ETH/);
+  assert.match(text, /BALİNA BİLDİRİMİ/);
+  assert.match(text, /<b>BTC\/USDT<\/b>[\s\S]*🟢 <b>BÜYÜK ALIM<\/b>/);
+  assert.match(text, /<b>SOL\/USDT<\/b>[\s\S]*🔴 <b>BÜYÜK SATIŞ<\/b>/);
+  assert.doesNotMatch(text, /ETH\/USDT/);
+  assert.match(text, /Hacim: <b>\$900K<\/b>/);
+  assert.match(text, /Önem derecesi: /);
+  assert.match(text, /Zaman: .*\(TSİ\)/);
 
-  // Owner raises the personal minimum to $1M → no alert for these orders.
+  // Owner raises the personal minimum to $1M → no alert for these orders (fresh state, so the
+  // orders are not skipped merely as already processed).
+  await reset();
   await bot.saveSubscriber({ ...fmt.defaultSubscriber(OWNER, "private"), minWhaleUsd: 1_000_000 });
   const tg2 = fakeTelegram();
   r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg2);
