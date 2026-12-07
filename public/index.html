@@ -238,7 +238,7 @@ header{position:relative}
 
 </table></div>
 
-<div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. Fiyat % kaldıraçsızdır.</div>
+<div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe, TP2 sonrası kâr koruma için TP1 seviyesine çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. Fiyat % kaldıraçsızdır.</div>
 
 </div>
 
@@ -426,7 +426,7 @@ groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
 fmtPrice, fmtUsd
 } from "./js/engine.js";
 
-import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL } from "./js/futures.js";
+import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind } from "./js/futures.js";
 
 import { ensureSignedIn } from "./js/auth.js";
 
@@ -563,7 +563,8 @@ const lv=x.levels;
 const levels=lv?`
 <tr><td>Stop Loss (ATR)</td><td>${fmtPrice(lv.sl)}</td></tr>
 <tr><td>Hedef 1 (1R)</td><td>${fmtPrice(lv.tp1)}</td></tr>
-<tr><td>Hedef 2 (2R)</td><td>${fmtPrice(lv.tp2)}</td></tr>`
+<tr><td>Hedef 2 (2R)</td><td>${fmtPrice(lv.tp2)}</td></tr>
+<tr><td>Hedef 3 (3R)</td><td>${fmtPrice(lv.tp3)}</td></tr>`
 :`<tr><td colspan="2" class="muted">BEKLE — işlem seviyesi yok</td></tr>`;
 return `<div class="card">
 <h3>${s} / USDT <small>· ${tf}</small></h3>
@@ -920,7 +921,7 @@ return `<table class="compact">
 <tr><td>TP1 <small>(R/K ${fmtRR(x.rr[0])})</small></td><td class="num">${fmtFut(s,x.tp1)}${hit(0)}</td></tr>
 <tr><td>TP2 <small>(R/K ${fmtRR(x.rr[1])})</small></td><td class="num">${fmtFut(s,x.tp2)}${hit(1)}</td></tr>
 <tr><td>TP3 <small>(R/K ${fmtRR(x.rr[2])})</small></td><td class="num">${fmtFut(s,x.tp3)}${hit(2)}</td></tr>
-<tr><td>Stop Loss</td><td class="num red">${fmtFut(s,stop??x.sl)}${stop!==undefined&&stop!==x.sl?' <small>(girişe çekildi)</small>':""}</td></tr>
+<tr><td>${stopKind(x,stop??x.sl)==="profit"?"Kâr koruma stopu":"Stop Loss"}</td><td class="num ${stopKind(x,stop??x.sl)==="profit"?"green":"red"}">${fmtFut(s,stop??x.sl)}${{breakeven:' <small>(TP1 sonrası girişe çekildi)</small>',profit:' <small>(TP2 sonrası TP1\'e çekildi)</small>'}[stopKind(x,stop??x.sl)]??""}</td></tr>
 <tr><td>Risk</td><td class="num">${fmtFut(s,x.risk)} · %${x.riskPct.toFixed(2)}</td></tr>
 </table>`;
 }

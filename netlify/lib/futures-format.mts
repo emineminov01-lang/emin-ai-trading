@@ -1,5 +1,5 @@
 // Telegram messages for Binance Futures signals (HTML parse mode, every dynamic value escaped).
-import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, openR } from "../../public/js/futures.js";
+import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, openR, stopKind } from "../../public/js/futures.js";
 import { DISCLAIMER, TF_LABEL, dateTR, esc } from "./telegram-format.mts";
 
 const DIR_ICON: Record<string, string> = { LONG: "🟢", SHORT: "🔴" };
@@ -46,6 +46,15 @@ function analysisBlock(rec: any, indent = "") {
   ];
 }
 
+// Current stop with its reason: initial stop, moved to entry after TP1, or profit protection after TP2.
+function stopLine(rec: any, stop = rec.sl) {
+  const s = rec.symbol;
+  const kind = stopKind(rec, stop);
+  if (kind === "initial") return `🛑 <b>STOP LOSS:</b> <code>${fmtFut(s, rec.sl)}</code>  (zarar ${distPct(rec.entry, rec.sl)})`;
+  if (kind === "breakeven") return `🛑 <b>STOP LOSS:</b> <code>${fmtFut(s, stop)}</code>  (TP1 sonrası girişe çekildi · ilk stop ${fmtFut(s, rec.sl)})`;
+  return `🛡 <b>KÂR KORUMA STOPU:</b> <code>${fmtFut(s, stop)}</code>  (TP2 sonrası TP1 seviyesine çekildi · ilk stop ${fmtFut(s, rec.sl)})`;
+}
+
 // The mandatory level lines of a signal, shared by the new-signal message and the overviews.
 function levelLines(rec: any, stop = rec.sl) {
   const s = rec.symbol;
@@ -55,9 +64,7 @@ function levelLines(rec: any, stop = rec.sl) {
     `🎯 <b>TAKE PROFIT 1:</b> <code>${fmtFut(s, rec.tp1)}</code>  (kâr ${distPct(rec.entry, rec.tp1)})${hit(0)}`,
     `🎯 <b>TAKE PROFIT 2:</b> <code>${fmtFut(s, rec.tp2)}</code>  (kâr ${distPct(rec.entry, rec.tp2)})${hit(1)}`,
     `🎯 <b>TAKE PROFIT 3:</b> <code>${fmtFut(s, rec.tp3)}</code>  (kâr ${distPct(rec.entry, rec.tp3)})${hit(2)}`,
-    stop === rec.sl
-      ? `🛑 <b>STOP LOSS:</b> <code>${fmtFut(s, rec.sl)}</code>  (zarar ${distPct(rec.entry, rec.sl)})`
-      : `🛑 <b>STOP LOSS:</b> <code>${fmtFut(s, stop)}</code>  (girişe çekildi · ilk stop ${fmtFut(s, rec.sl)})`,
+    stopLine(rec, stop),
     `⚖️ <b>Risk/Kazanç:</b> TP1 ${fmtRR(rec.rr?.[0])} · TP2 ${fmtRR(rec.rr?.[1])} · TP3 ${fmtRR(rec.rr?.[2])}`,
   ];
 }
@@ -77,7 +84,7 @@ export function futuresSignalMessage(rec: any, stats?: FuturesStats | null) {
     `🕒 <b>Sinyal zamanı:</b> ${dateTR(rec.time)} (TSİ)`,
     `⏳ <b>Geçerlilik süresi:</b> ${validity(rec.tf)} · ${dateTR(rec.validUntil)} (TSİ) saatine kadar`,
     ``,
-    `<i>Takip: her hedefte pozisyonun 1/3'ü kapanmış sayılır, TP1'den sonra stop girişe çekilir. Süre dolarsa o anki fiyattan kapanmış sayılır. Yüzdeler kaldıraçsızdır.</i>`,
+    `<i>Takip: her hedefte pozisyonun 1/3'ü kapanmış sayılır. TP1'den sonra stop girişe, TP2'den sonra kâr koruma için TP1 seviyesine çekilir. Süre dolarsa o anki fiyattan kapanmış sayılır. Yüzdeler kaldıraçsızdır. Emir gönderilmez.</i>`,
   ];
   if (stats) lines.push(``, `📈 ${tfLong(rec.tf)} performansı: ${statsLine(stats)}`);
   lines.push(``, DISCLAIMER);
@@ -85,17 +92,26 @@ export function futuresSignalMessage(rec: any, stats?: FuturesStats | null) {
 }
 
 const EVENT_TEXT: Record<string, (rec: any) => string> = {
-  TP1: (r) => `🎯 <b>TAKE PROFIT 1'e ulaştı</b> (${fmtFut(r.symbol, r.tp1)}) · pozisyonun 1/3'ü kârda kapandı, stop girişe (${fmtFut(r.symbol, r.entry)}) çekildi`,
-  TP2: (r) => `🎯 <b>TAKE PROFIT 2'ye ulaştı</b> (${fmtFut(r.symbol, r.tp2)}) · pozisyonun 2/3'ü kârda kapandı`,
-  TP3: (r) => `🏁 <b>TAKE PROFIT 3'e ulaştı</b> (${fmtFut(r.symbol, r.tp3)}) · sinyal tamamlandı`,
+  TP1: (r) =>
+    `🎯 <b>TAKE PROFIT 1 GERÇEKLEŞTİ</b> (${fmtFut(r.symbol, r.tp1)})\n` +
+    `• Pozisyonun 1/3'ü kârda kapanmış sayıldı\n` +
+    `• 🔒 <b>Stop giriş fiyatına taşındı:</b> <code>${fmtFut(r.symbol, r.entry)}</code> (ilk stop ${fmtFut(r.symbol, r.sl)}) · kalan pozisyon artık zararsız`,
+  TP2: (r) =>
+    `🎯 <b>TAKE PROFIT 2 GERÇEKLEŞTİ</b> (${fmtFut(r.symbol, r.tp2)})\n` +
+    `• Pozisyonun 2/3'ü kârda kapanmış sayıldı\n` +
+    `• 🛡 <b>Kâr koruma stopu güncellendi:</b> <code>${fmtFut(r.symbol, r.tp1)}</code> (TP1 seviyesi; önceki stop giriş ${fmtFut(r.symbol, r.entry)}) · kalan 1/3 için kâr kilitlendi`,
+  TP3: (r) =>
+    `🏁 <b>TAKE PROFIT 3 GERÇEKLEŞTİ — HEDEF TAMAMLANDI</b> (${fmtFut(r.symbol, r.tp3)})\n` +
+    `• TP1, TP2 ve TP3 hedeflerinin tamamı gerçekleşti, sinyal kapandı`,
   SL: (r) => `🛑 <b>STOP LOSS oldu</b> (${fmtFut(r.symbol, r.sl)})`,
+  PS_TP2: (r) => `🛡 <b>Kâr koruma stopu çalıştı</b> (${fmtFut(r.symbol, r.exit)}) · TP1 ve TP2 kârı alındı, kalan pozisyon TP1 seviyesinden kârla kapandı`,
   BE_TP1: (r) => `↩️ <b>Fiyat girişe döndü</b> (${fmtFut(r.symbol, r.entry)}) · TP1 sonrası kalan pozisyon başa baş kapandı`,
   BE_TP2: (r) => `↩️ <b>Fiyat girişe döndü</b> (${fmtFut(r.symbol, r.entry)}) · TP2 sonrası kalan pozisyon başa baş kapandı`,
   EXPIRED: (r) => `⏳ <b>Geçerlilik süresi doldu</b> · ${fmtFut(r.symbol, r.exit)} fiyatından kapanmış sayıldı`,
   REVERSED: (r) => `🔄 <b>Ters yönde sinyal geldi</b> · ${fmtFut(r.symbol, r.exit)} fiyatından kapanmış sayıldı`,
 };
 
-export function futuresEventMessage(ev: { type: string; rec: any }, stats?: FuturesStats | null) {
+export function futuresEventMessage(ev: { type: string; rec: any; stop?: number }, stats?: FuturesStats | null) {
   const r = ev.rec;
   const s = r.symbol;
   const closed = r.status !== "OPEN";
@@ -105,7 +121,8 @@ export function futuresEventMessage(ev: { type: string; rec: any }, stats?: Futu
     ``,
     (EVENT_TEXT[ev.type] ?? (() => esc(ev.type)))(r),
     ``,
-    `Net giriş ${fmtFut(s, r.entry)} · Stop loss ${fmtFut(s, r.sl)}`,
+    `Net giriş ${fmtFut(s, r.entry)} · İlk stop loss ${fmtFut(s, r.sl)}`,
+    ...(closed ? [] : [`Güncel stop: <b>${fmtFut(s, ev.stop ?? r.stop ?? r.sl)}</b>`]),
     `TP1 ${fmtFut(s, r.tp1)} · TP2 ${fmtFut(s, r.tp2)} · TP3 ${fmtFut(s, r.tp3)}`,
     `Sinyal zamanı: ${dateTR(r.time)} (TSİ) · geçerlilik ${dateTR(r.validUntil)} (TSİ) saatine kadar`,
   ];
@@ -207,6 +224,6 @@ export function futuresPerformanceMessage(bundle: { overall: FuturesStats; byTf:
       out.push(`${DIR_ICON[r.dir]} ${r.symbol} ${TF_LABEL[r.tf]} ${r.dir} · ${esc(STATUS_LABEL[r.status as keyof typeof STATUS_LABEL] ?? r.status)} · ${rFmt(r.r)} · ${dateTR(r.time)}`);
     }
   }
-  out.push("", `<i>Puanlama: TP1/TP2/TP3'te 1/3 kapanış, TP1 sonrası stop girişe; kazanç = R > 0, kayıp = R < 0.</i>`, DISCLAIMER);
+  out.push("", `<i>Puanlama: TP1/TP2/TP3'te 1/3 kapanış, TP1 sonrası stop girişe, TP2 sonrası TP1'e (kâr koruma); kazanç = R > 0, kayıp = R < 0.</i>`, DISCLAIMER);
   return out.join("\n");
 }

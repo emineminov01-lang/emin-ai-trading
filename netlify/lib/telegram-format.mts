@@ -94,7 +94,7 @@ export function signalBlock(symbol: string, tf: string, a: any, p?: Pressure | n
     `Fiyat (mum kapanışı): <b>${fmtPrice(a.entry)}</b>`,
   ];
   if (a.levels && (a.direction === "LONG" || a.direction === "SHORT")) {
-    lines.push(`Stop: ${fmtPrice(a.levels.sl)} · Hedef 1: ${fmtPrice(a.levels.tp1)} · Hedef 2: ${fmtPrice(a.levels.tp2)}`);
+    lines.push(`Stop: ${fmtPrice(a.levels.sl)} · Hedef 1: ${fmtPrice(a.levels.tp1)} · Hedef 2: ${fmtPrice(a.levels.tp2)} · Hedef 3: ${fmtPrice(a.levels.tp3)}`);
   } else {
     lines.push("<i>Koşullar oluşmadı — işlem seviyesi yok.</i>");
   }
@@ -111,7 +111,7 @@ export function signalLine(symbol: string, a: any | null, ws?: WhaleSig | null) 
   if (!a) return `⚠️ <b>${symbol}</b> veri alınamadı`;
   let s = `${dirIcon(a.direction)} <b>${symbol}</b> ${esc(a.direction)} · ${fmtPrice(a.entry)} · RSI ${num(a.rsi)}`;
   if (a.levels && (a.direction === "LONG" || a.direction === "SHORT")) {
-    s += `\n     SL ${fmtPrice(a.levels.sl)} · H1 ${fmtPrice(a.levels.tp1)} · H2 ${fmtPrice(a.levels.tp2)}`;
+    s += `\n     SL ${fmtPrice(a.levels.sl)} · H1 ${fmtPrice(a.levels.tp1)} · H2 ${fmtPrice(a.levels.tp2)} · H3 ${fmtPrice(a.levels.tp3)}`;
   }
   if (ws) s += `\n     🐋 ${esc(ws.label)}`;
   return s;
@@ -234,7 +234,7 @@ export const HELP = [
   `/stop — aboneliği bitir`,
   `/zaman 15m | 1h | hepsi — sinyal bildirimi zaman dilimi`,
   `/sinyal_ac, /sinyal_kapat — vadeli sinyal ve hedef/stop bildirimleri`,
-  `/balina_ac, /balina_kapat — balina bildirimleri`,
+  `/balina_ac, /balina_kapat — balina bildirimleri (yalnızca yeni, doğrulanmış, eşik üstü; aynı coin için varsayılan 60 dakika bekleme)`,
   `/ozet_ac, /ozet_kapat — saatlik vadeli sinyal özeti`,
   `/esik 1m — kişisel balina alt sınırı (/esik varsayilan ile sıfırla)`,
   `/durum — sistem durumu: bot, Binance Futures taraması, coinler, 15 dk / 1 saat sinyaller, balina takibi, Bitvavo`,
@@ -242,7 +242,7 @@ export const HELP = [
   DISCLAIMER,
 ].join("\n");
 
-export function settingsText(sub: Subscriber | null) {
+export function settingsText(sub: Subscriber | null, whaleCooldownMin = 60) {
   if (!sub) return "🔕 Bildirim aboneliğin yok. Abone olmak için /start yaz.";
   const tfs = sub.tfs.length === 2 ? "15 dk + 1 saat" : sub.tfs.map((t) => TF_LABEL[t] ?? t).join(", ") || "—";
   const thr = SYMBOLS.map((s) => `${s} ≥ ${fmtUsd(whaleThreshold(s, sub.minWhaleUsd))}`).join(", ");
@@ -253,6 +253,7 @@ export function settingsText(sub: Subscriber | null) {
     `Balina bildirimleri: <b>${sub.whales ? "AÇIK" : "KAPALI"}</b>`,
     `Saatlik sinyal özeti: <b>${sub.summary !== false ? "AÇIK" : "KAPALI"}</b>`,
     `Balina eşikleri: ${thr}`,
+    `Balina spam önleme: aynı coin için en fazla ${whaleCooldownMin} dakikada bir bildirim; aynı işlem tekrar gönderilmez`,
   ].join("\n");
 }
 

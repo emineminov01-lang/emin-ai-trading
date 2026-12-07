@@ -16,7 +16,8 @@
 //
 // Tracking (1-minute futures candles after the entry minute):
 //   1/3 of the position is closed at TP1, 1/3 at TP2, the rest at TP3. After TP1 the stop moves to
-//   entry. A candle that touches the stop is processed before targets (conservative).
+//   entry (breakeven); after TP2 it moves to TP1 (profit protection). A candle that touches the stop
+//   is processed before targets (conservative).
 //   Not resolved within the validity window → closed at the market price ("SÜRE DOLDU").
 //   An opposite signal closes it at the new signal's entry ("TERS SİNYAL").
 import { MIN_CANDLES, STOP, TIMEFRAMES, analyzeCandles } from "./engine.js";
@@ -41,7 +42,8 @@ export const STATUS_LABEL = {
   OPEN: "AÇIK",
   SL: "STOP",
   BE_TP1: "TP1 + GİRİŞTE KAPANDI",
-  BE_TP2: "TP2 + GİRİŞTE KAPANDI",
+  BE_TP2: "TP2 + GİRİŞTE KAPANDI", // records closed before the TP2 profit-protection stop existed
+  PS_TP2: "TP2 + KÂR KORUMA STOPU",
   TP3: "TP3 TAMAMLANDI",
   EXPIRED: "SÜRE DOLDU",
   REVERSED: "TERS SİNYAL",
@@ -284,6 +286,21 @@ function close(rec, status, exitPrice, time) {
   rec.pnlPct = Number(((rec.r * rec.risk) / rec.entry * 100).toFixed(4));
 }
 
+// Which result a stop hit means: before TP1 a loss, after TP1 breakeven, after TP2 the
+// profit-protection stop (at TP1). Records whose TP2 came before that rule keep their stop at entry.
+function stopStatus(rec) {
+  if (!rec.hits[0]) return "SL";
+  if (!rec.hits[1]) return "BE_TP1";
+  return rec.stop === rec.tp1 ? "PS_TP2" : "BE_TP2";
+}
+
+// Which stop is in force and why: "initial", "breakeven" (entry, after TP1) or "profit" (TP1, after TP2).
+export function stopKind(rec, stop = rec.stop ?? rec.sl) {
+  if (stop === rec.sl || !rec.hits?.[0]) return "initial";
+  if (stop === rec.entry) return "breakeven";
+  return "profit";
+}
+
 // Advances an OPEN record with closed 1-minute candles. Returns the events that happened.
 export function trackFutures(rec, candles1m) {
   const events = [];
@@ -298,21 +315,23 @@ export function trackFutures(rec, candles1m) {
     const adv = s === 1 ? c.low : c.high;
     // Stop first (conservative when a candle touches both stop and target).
     if (s === 1 ? adv <= rec.stop : adv >= rec.stop) {
-      const tp1 = rec.hits[0];
-      close(rec, tp1 ? (rec.hits[1] ? "BE_TP2" : "BE_TP1") : "SL", rec.stop, c.closeTime);
-      events.push({ type: rec.status, rec });
+      const stop = rec.stop;
+      close(rec, stopStatus(rec), stop, c.closeTime);
+      events.push({ type: rec.status, rec, time: c.closeTime, stop });
       return events;
     }
     for (let i = 0; i < 3; i++) {
       if (!rec.hits[i] && (s === 1 ? fav >= tps[i] : fav <= tps[i])) {
         rec.hits[i] = true;
-        if (i === 0) rec.stop = rec.entry; // breakeven after TP1
-        if (i < 2) events.push({ type: `TP${i + 1}`, rec, time: c.closeTime });
+        if (i === 0) rec.stop = rec.entry; // TP1 → stop to entry (breakeven)
+        if (i === 1) rec.stop = rec.tp1; // TP2 → profit-protection stop at TP1
+        // `stop` is the stop in force right after this event (the record keeps changing later).
+        if (i < 2) events.push({ type: `TP${i + 1}`, rec, time: c.closeTime, stop: rec.stop });
       }
     }
     if (rec.hits[2]) {
       close(rec, "TP3", rec.tp3, c.closeTime);
-      events.push({ type: "TP3", rec });
+      events.push({ type: "TP3", rec, time: c.closeTime, stop: rec.stop });
       return events;
     }
     if (c.closeTime >= rec.validUntil) {
