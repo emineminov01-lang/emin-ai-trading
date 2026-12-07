@@ -17,7 +17,7 @@ export default async (req: Request) => {
 
   const futures: FuturesOutput =
     fut.status === "fulfilled"
-      ? { events: fut.value.events, records: fut.value.doc.records, latest: fut.value.doc.latest, prices: fut.value.prices }
+      ? { events: fut.value.events, records: fut.value.doc.records, ledger: fut.value.doc.ledger, latest: fut.value.doc.latest, prices: fut.value.prices }
       : { events: [], records: [], latest: {}, prices: {} };
   const futuresLog =
     fut.status === "fulfilled"

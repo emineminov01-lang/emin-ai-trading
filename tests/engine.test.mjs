@@ -17,6 +17,8 @@ import {
   evaluateRecord,
   reverseRecord,
   performanceStats,
+  realR,
+  targetHits,
   fmtPrice,
 } from "../public/js/engine.js";
 
@@ -174,17 +176,30 @@ function rec(dir, entry, risk) {
     rsi: 55,
     candleOpenTime: 0,
     candleCloseTime: 899_999,
-    levels: { sl: entry - s * risk, tp1: entry + s * risk, tp2: entry + 2 * s * risk, risk },
+    levels: { sl: entry - s * risk, tp1: entry + s * risk, tp2: entry + 2 * s * risk, tp3: entry + 3 * s * risk, risk },
   });
 }
 const bar = (i, high, low, close) => ({ openTime: i * 900_000, closeTime: i * 900_000 + 899_999, high, low, close });
 
-test("performance: SL, TP1 then break-even, TP2, conservative same-candle, expiry, reversal", () => {
-  assert.equal(evaluateRecord(rec("LONG", 100, 2), [bar(1, 101, 97.5, 98)]).status, "SL");
-  const tp1 = evaluateRecord(rec("LONG", 100, 2), [bar(1, 102.5, 99.5, 102), bar(2, 101, 99.9, 100)]);
-  assert.deepEqual([tp1.status, tp1.r], ["TP1", 1]);
-  const tp2 = evaluateRecord(rec("SHORT", 100, 2), [bar(1, 100.5, 97.5, 98), bar(2, 98.5, 95.9, 96)]);
-  assert.deepEqual([tp2.status, tp2.r], ["TP2", 2]);
+test("spot record stores entry, stop and all three targets", () => {
+  const r = rec("LONG", 100, 2);
+  assert.deepEqual([r.entry, r.sl, r.tp1, r.tp2, r.tp3, r.stop, r.status, r.scoring], [100, 98, 102, 104, 106, 98, "OPEN", 2]);
+  assert.deepEqual(r.hits, [false, false, false]);
+});
+
+test("spot performance: STOP, TP1/TP2/TP3 with 1/3 exits, conservative same candle, expiry, reversal", () => {
+  const sl = evaluateRecord(rec("LONG", 100, 2), [bar(1, 101, 97.5, 98)]);
+  assert.deepEqual([sl.status, sl.r, sl.exit], ["SL", -1, 98]);
+  // TP1, then back to entry: 1/3 at +1R, the rest at 0R.
+  const be = evaluateRecord(rec("LONG", 100, 2), [bar(1, 102.5, 99.5, 102), bar(2, 101, 99.9, 100)]);
+  assert.deepEqual([be.status, be.r, be.exit, be.hits], ["BE_TP1", 0.3333, 100, [true, false, false]]);
+  // TP2, then the profit-protection stop at TP1: 1/3·1 + 1/3·2 + 1/3·1.
+  const ps = evaluateRecord(rec("SHORT", 100, 2), [bar(1, 100.5, 97.5, 98), bar(2, 98.5, 95.9, 96), bar(3, 98.2, 96, 98)]);
+  assert.deepEqual([ps.status, ps.r, ps.exit], ["PS_TP2", 1.3333, 98]);
+  // All three targets: 1/3·1 + 1/3·2 + 1/3·3 = +2R.
+  const tp3 = evaluateRecord(rec("LONG", 100, 2), [bar(1, 102.5, 99.5, 102), bar(2, 104.5, 101, 104), bar(3, 106.2, 103, 106)]);
+  assert.deepEqual([tp3.status, tp3.r, tp3.exit, tp3.hits], ["TP3", 2, 106, [true, true, true]]);
+  // Stop and TP1 inside the same candle → stop (conservative).
   assert.equal(evaluateRecord(rec("LONG", 100, 2), [bar(1, 102.5, 97.5, 100)]).status, "SL");
   const open = evaluateRecord(rec("LONG", 100, 2), [bar(0, 200, 0, 100), bar(1, 101, 99, 100.5)]);
   assert.deepEqual([open.status, open.bars], ["OPEN", 1], "signal candle itself is ignored");
@@ -192,12 +207,50 @@ test("performance: SL, TP1 then break-even, TP2, conservative same-candle, expir
   assert.equal(open.bars, 1, "candles are not counted twice");
   const exp = evaluateRecord(rec("LONG", 100, 2), Array.from({ length: 100 }, (_, i) => bar(i + 1, 101, 99, 101)));
   assert.deepEqual([exp.status, exp.bars, exp.r], ["EXPIRED", 96, 0.5]);
+  // Expiry after TP1: no "at least +1R" floor — 1/3·1 + 2/3·0.25.
+  const exp1 = evaluateRecord(rec("LONG", 100, 2), [bar(1, 102.2, 100.2, 101), ...Array.from({ length: 95 }, (_, i) => bar(i + 2, 101, 100.2, 100.5))]);
+  assert.deepEqual([exp1.status, exp1.r], ["EXPIRED", 0.5]);
   const rv = reverseRecord(rec("LONG", 100, 2), 99, 1);
   assert.deepEqual([rv.status, rv.r], ["REVERSED", -0.5]);
-  const st = performanceStats([tp1, tp2, exp, rv, open]);
-  assert.deepEqual([st.total, st.open, st.closed, st.wins, st.losses], [5, 1, 4, 3, 1]);
-  near(st.winRate, 0.75, 1e-9);
-  near(st.avgR, (1 + 2 + 0.5 - 0.5) / 4, 1e-9);
+
+  const st = performanceStats([be, ps, tp3, exp, rv, sl, open]);
+  assert.deepEqual([st.total, st.open, st.closed, st.wins, st.losses, st.flat], [7, 1, 6, 4, 2, 0]);
+  assert.deepEqual([st.tp1, st.tp2, st.tp3, st.sl], [3, 2, 1, 1]);
+  near(st.winRate, 4 / 6, 1e-9);
+  near(st.avgR, (0.3333 + 1.3333 + 2 + 0.5 - 0.5 - 1) / 6, 1e-9);
+});
+
+test("spot stats: open signals never count, R = 0 is neither win nor loss, empty → null", () => {
+  const open = rec("LONG", 100, 2);
+  evaluateRecord(open, [bar(1, 102.5, 100.5, 102)]); // TP1 reached but still open
+  assert.equal(open.status, "OPEN");
+  const st = performanceStats([open]);
+  assert.deepEqual([st.open, st.closed, st.tp1, st.wins], [1, 0, 0, 0]);
+  assert.equal(st.winRate, null);
+  assert.equal(st.avgR, null);
+  const flat = reverseRecord(rec("LONG", 100, 2), 100, 1);
+  const st2 = performanceStats([flat, open]);
+  assert.deepEqual([st2.closed, st2.wins, st2.losses, st2.flat, st2.winRate, st2.avgR], [1, 0, 0, 1, 0, 0]);
+});
+
+test("older spot records: stored fields untouched, real R used, open ones continue with TP3", () => {
+  const legacy = (o) => ({ id: "X", symbol: "ETH", tf: "15m", dir: "LONG", entry: 100, sl: 98, tp1: 102, tp2: 104, risk: 2, candleOpenTime: 0, time: 899_999, bars: 10, ...o });
+  const tp1 = legacy({ status: "TP1", tp1Hit: true, r: 1, exit: 100 });
+  const tp2 = legacy({ status: "TP2", tp1Hit: true, r: 2, exit: 104 });
+  const slr = legacy({ status: "SL", tp1Hit: false, r: -1, exit: 98 });
+  const exp = legacy({ status: "EXPIRED", tp1Hit: true, r: 1, exit: 101 }); // old floor: max(1, 0.5)
+  const before = JSON.stringify([tp1, tp2, slr, exp]);
+  assert.deepEqual([tp1, tp2, slr, exp].map(realR), [0, 2, -1, 0.5]);
+  const st = performanceStats([tp1, tp2, slr, exp]);
+  assert.deepEqual([st.closed, st.wins, st.losses, st.flat, st.tp1, st.tp2], [4, 2, 1, 1, 3, 1]);
+  near(st.avgR, (0 + 2 - 1 + 0.5) / 4, 1e-9);
+  assert.equal(JSON.stringify([tp1, tp2, slr, exp]), before, "stored records are not modified");
+
+  // An open record from the old tracker (TP1 already reached, no TP3) keeps its TP1 and goes on to TP3.
+  const open = legacy({ status: "OPEN", tp1Hit: true, r: null, exit: null, lastEval: 900_000 });
+  evaluateRecord(open, [bar(2, 104.1, 101, 104), bar(3, 106.1, 104, 106)]);
+  assert.deepEqual([open.tp3, open.hits, open.status, open.r], [106, [true, true, true], "TP3", 2]);
+  assert.deepEqual(targetHits(tp2), [true, true, false]);
 });
 
 test("price formatting adapts to price size", () => {

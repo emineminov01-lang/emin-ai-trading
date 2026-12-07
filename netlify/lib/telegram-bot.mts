@@ -263,7 +263,7 @@ export async function statusText(sub: Subscriber | null, tg: TelegramClient, now
     safe(recentWhales(1, now), null as Whale[] | null),
     safe(publicBitvavoStatus(now), null as any),
   ]);
-  const fdoc = doc ?? { latest: {}, records: [], lastRun: null, source: null };
+  const fdoc = doc ?? { latest: {}, records: [], ledger: [], lastRun: null, source: null };
   let latest = fdoc.latest ?? {};
   let source = fdoc.source ?? null;
   let prices: Record<string, { price: number } | null> = {};
@@ -280,7 +280,7 @@ export async function statusText(sub: Subscriber | null, tg: TelegramClient, now
     await Promise.all(FUTURES_SYMBOLS.map(async (s) => (prices[s] = await futuresPrice(api, s).catch(() => null))));
   }
   const records: any[] = fdoc.records ?? [];
-  const stats = statsBundle(records) as any;
+  const stats = statsBundle(records, fdoc.ledger ?? []) as any;
   const lastHour = whales
     ? {
         count: whales.length,
@@ -462,7 +462,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
     }
     case "performans": {
       const doc = await readFuturesDoc();
-      return reply(futuresPerformanceMessage(statsBundle(doc.records) as any, doc.records, doc.trackingSince));
+      return reply(futuresPerformanceMessage(statsBundle(doc.records, doc.ledger) as any, doc.records, doc.trackingSince));
     }
     case "bakiye":
     case "bitvavo":
@@ -487,6 +487,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
 export type FuturesOutput = {
   events: FuturesEvent[];
   records: any[];
+  ledger?: any[];
   latest: Record<string, any>;
   prices: Record<string, { price: number; time: number } | null>;
 };
@@ -556,7 +557,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     futEvents.push(ev);
   }
   state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
-  const futStats = out.futures ? statsBundle(out.futures.records) : null;
+  const futStats = out.futures ? statsBundle(out.futures.records, out.futures.ledger ?? []) : null;
   // Whales: only new, important and verified orders; each order is processed once, ever.
   const sentWhales = new Set(state.sentWhales ?? []);
   const screened = screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now);

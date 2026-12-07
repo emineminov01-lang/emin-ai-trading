@@ -84,7 +84,7 @@ th{color:#9bb5a3;font-weight:normal;font-size:13px}
 
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 
-.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:10px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0}
 
 .stat{background:#0c1510;border:1px solid #1f3b29;border-radius:9px;padding:10px;text-align:center}
 
@@ -316,13 +316,13 @@ header{position:relative}
 
 <div class="scroll"><table class="compact">
 
-<thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">Hedef 1</th><th class="num">Hedef 2</th><th>Durum</th><th class="num">R</th></tr></thead>
+<thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">TP1</th><th class="num">TP2</th><th class="num">TP3</th><th>Durum</th><th class="num">R</th></tr></thead>
 
 <tbody id="perfRows"></tbody>
 
 </table></div>
 
-<div class="note">Sunucu her 5 dakikada kapanmış mumları tarar ve LONG/SHORT sinyallerini kaydeder. Puanlama: Stop önce = −1R, Hedef 1 sonra girişe dönüş = +1R, Hedef 2 = +2R, ters sinyal veya süre dolumu = o anki R.</div>
+<div class="note">Sunucu her 5 dakikada kapanmış mumları tarar ve LONG/SHORT sinyallerini kaydeder. Puanlama: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanır; TP1 sonrası stop girişe, TP2 sonrası TP1'e çekilir. Stop önce = −1R, TP3 = +2R, ters sinyal veya süre dolumu = kalan kısım o anki fiyattan. Kazanma oranı ve ortalama R yalnızca kapanan sinyallerden, gerçek sonuçlarla hesaplanır (açık sinyaller dahil edilmez). Eski kuralla kapanmış kayıtlar gerçek sonucuyla sayılır: TP1 sonra giriş = 0R, TP2 = +2R.</div>
 
 </div>
 
@@ -423,7 +423,7 @@ header{position:relative}
 import {
 SYMBOLS, TIMEFRAMES, KLINE_LIMIT, parseKlines, closedOnly, analyzeCandles,
 groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
-fmtPrice, fmtUsd
+fmtPrice, fmtUsd, SPOT_STATUS_LABEL
 } from "./js/engine.js";
 
 import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind } from "./js/futures.js";
@@ -796,7 +796,7 @@ $("aiMeta").textContent="AI yorumu alınamadı.";
 
 // ---------- Signal performance ----------
 
-const STATUS_TR={OPEN:"AÇIK",TP1:"HEDEF 1",TP2:"HEDEF 2",SL:"STOP",EXPIRED:"SÜRE DOLDU",REVERSED:"TERS SİNYAL"};
+const STATUS_TR=SPOT_STATUS_LABEL;
 
 function statBox(label,value,cls=""){return `<div class="stat"><small>${label}</small><b class="${cls}">${value}</b></div>`}
 
@@ -804,11 +804,11 @@ function statsBlock(title,st){
 const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
 const ar=st.avgR===null?"—":(st.avgR>=0?"+":"")+st.avgR.toFixed(2)+"R";
 return `<div class="note"><b>${title}</b></div><div class="stats">
-${statBox("Toplam sinyal",st.total)}
-${statBox("Açık",st.open)}
+${statBox("Kapanan / açık",st.closed+" / "+st.open)}
+${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>${st.flat?` <small>(${st.flat} başa baş)</small>`:""}`)}
 ${statBox("Kazanma oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
 ${statBox("Ortalama R",ar,st.avgR>0?"green":st.avgR===null?"":"red")}
-${statBox("Hedef 2 / Stop",st.tp2+" / "+st.sl)}
+${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`)}
 </div>`;
 }
 
@@ -822,13 +822,15 @@ statsBlock("Tümü",j.overall)+statsBlock("15 dakika",j.byTf["15m"])+statsBlock(
 `<div class="note">${j.trackingSince?"Takip başlangıcı: "+dateTR(j.trackingSince)+" · ":""}${j.lastRun?"Son tarama: "+timeTR(j.lastRun):"Sunucu taraması henüz çalışmadı (yalnızca yayındaki sürümde 5 dakikada bir çalışır)."}</div>`;
 $("perfRows").innerHTML=j.records.length?j.records.slice(0,40).map(x=>{
 const cls=x.dir==="LONG"?"green":"red";
-const r=x.r===null?"—":(x.r>=0?"+":"")+x.r.toFixed(2);
-const tone=x.status==="OPEN"?"neutral":x.r>0?"buy":"sell";
+const R=x.status==="OPEN"?null:(x.realR??x.r);
+const r=R===null||R===undefined?"—":(R>0?"+":"")+R.toFixed(2);
+const tone=x.status==="OPEN"||!R?"neutral":R>0?"buy":"sell";
+const h=i=>x.hits&&x.hits[i]?" ✓":"";
 return `<tr><td>${dateTR(x.time+1)}</td><td><b>${esc(x.symbol)}</b></td><td>${esc(x.tf)}</td>
 <td class="${cls}"><b>${esc(x.dir)}</b></td><td class="num">${fmtPrice(x.entry)}</td><td class="num">${fmtPrice(x.sl)}</td>
-<td class="num">${fmtPrice(x.tp1)}${x.tp1Hit?" ✓":""}</td><td class="num">${fmtPrice(x.tp2)}</td>
+<td class="num">${fmtPrice(x.tp1)}${h(0)}</td><td class="num">${fmtPrice(x.tp2)}${h(1)}</td><td class="num">${fmtPrice(x.tp3)}${h(2)}</td>
 <td><span class="tag ${tone}">${STATUS_TR[x.status]??esc(x.status)}</span></td><td class="num">${r}</td></tr>`}).join("")
-:`<tr><td colspan="10" class="muted">Henüz kayıtlı LONG/SHORT sinyali yok.</td></tr>`;
+:`<tr><td colspan="11" class="muted">Henüz kayıtlı LONG/SHORT sinyali yok.</td></tr>`;
 }catch(e){
 $("perfStats").textContent="Sinyal geçmişi bu ortamda kullanılamıyor.";
 }
@@ -961,11 +963,20 @@ function futStatsBlock(title,st){
 const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
 return `<div class="note"><b>${title}</b></div><div class="stats">
 ${statBox("Kapanan / açık",st.closed+" / "+st.open)}
-${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>`)}
+${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>${st.flat?` <small>(${st.flat} başa baş)</small>`:""}`)}
 ${statBox("Başarı oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
+${statBox("Ortalama R",rTxt(st.avgR),rCls(st.avgR))}
 ${statBox("Toplam R",rTxt(st.closed?st.sumR:null),rCls(st.sumR))}
-${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`)}
+${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`+(st.openTp1?` <small>(+${st.openTp1} açıkta TP1)</small>`:""))}
 </div>`;
+}
+
+// BTC / ETH / XRP / SOL, 15 dk and 1 saat side by side (closed signals only).
+function futCoinTable(m){
+if(!m)return "";
+const cell=x=>!x?"—":x.closed?`${x.closed} kapanan · %${(x.winRate*100).toFixed(0)} · ort. <span class="${rCls(x.avgR)}">${rTxt(x.avgR)}</span>${x.open?` · ${x.open} açık`:""}`:(x.open?`${x.open} açık · kapanan yok`:"—");
+return `<div class="note"><b>Coin bazında (yalnızca kapanan sinyaller)</b></div><table class="compact"><thead><tr><th>Coin</th><th>15 dakika</th><th>1 saat</th></tr></thead><tbody>
+${symbols.map(s=>`<tr><td><b>${s}</b></td><td>${cell(m[s+"-15m"])}</td><td>${cell(m[s+"-1h"])}</td></tr>`).join("")}</tbody></table>`;
 }
 
 async function loadFutures(){
@@ -986,7 +997,7 @@ return futCard(s,tf,j.latest?.[key],open,j.prices?.[s]?.price,j.mode);
 }
 const st=j.stats;
 $("futStats").innerHTML=st.overall.total?
-futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"]):
+futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf):
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
 $("futRows").innerHTML=(j.history||[]).slice(0,50).map(x=>`<tr>
 <td>${dateTR(x.time)}</td><td>${x.symbol}</td><td>${x.tf}</td>

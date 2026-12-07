@@ -305,6 +305,8 @@ export function stopKind(rec, stop = rec.stop ?? rec.sl) {
 export function trackFutures(rec, candles1m) {
   const events = [];
   if (rec.status !== "OPEN") return events;
+  if (!Array.isArray(rec.hits)) rec.hits = [false, false, false];
+  if (!Number.isFinite(rec.stop)) rec.stop = rec.hits[1] ? rec.tp1 : rec.hits[0] ? rec.entry : rec.sl;
   const s = rec.dir === "LONG" ? 1 : -1;
   const firstMinute = Math.ceil(rec.time / 60_000) * 60_000; // first candle fully after the entry
   const tps = [rec.tp1, rec.tp2, rec.tp3];
@@ -345,6 +347,7 @@ export function trackFutures(rec, candles1m) {
 
 export function reverseFutures(rec, price, time) {
   if (rec.status !== "OPEN") return null;
+  if (!Array.isArray(rec.hits)) rec.hits = [false, false, false];
   close(rec, "REVERSED", price, time);
   return { type: "REVERSED", rec };
 }
@@ -356,27 +359,39 @@ export function openR(rec, price) {
   return realizedR(rec) + remainingShare(rec) * ((s * (price - rec.entry)) / rec.risk);
 }
 
+// Performance of a set of records. Only CLOSED signals count towards the result:
+//   closed   = every finished signal (STOP, TP1/TP2 then stop, TP3, expiry, opposite signal)
+//   winRate  = wins / closed (R > 0), avgR = sum of realised R / closed — open signals are never included
+//   tp1–tp3  = closed signals that reached that target; open signals that already hit TP1 are only shown
+//              separately as `openTp1`, they are not results yet
+// A closed record without a valid R (should never happen) is counted as `invalid` and left out.
 export function futuresStats(records) {
-  const st = { total: records.length, open: 0, closed: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, expired: 0, reversed: 0, sumR: 0, sumPct: 0 };
+  const st = { total: records.length, open: 0, openTp1: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, expired: 0, reversed: 0, sumR: 0, sumPct: 0 };
   for (const r of records) {
-    if (r.hits?.[0]) st.tp1++;
-    if (r.hits?.[1]) st.tp2++;
-    if (r.hits?.[2]) st.tp3++;
     if (r.status === "OPEN") {
       st.open++;
+      if (r.hits?.[0]) st.openTp1++;
+      continue;
+    }
+    if (!Number.isFinite(r.r)) {
+      st.invalid++;
       continue;
     }
     st.closed++;
-    st.sumR += r.r ?? 0;
-    st.sumPct += r.pnlPct ?? 0;
+    st.sumR += r.r;
+    st.sumPct += Number.isFinite(r.pnlPct) ? r.pnlPct : 0;
+    if (r.hits?.[0]) st.tp1++;
+    if (r.hits?.[1]) st.tp2++;
+    if (r.hits?.[2]) st.tp3++;
     if (r.status === "SL") st.sl++;
     if (r.status === "EXPIRED") st.expired++;
     if (r.status === "REVERSED") st.reversed++;
-    if ((r.r ?? 0) > 0) st.wins++;
-    else if ((r.r ?? 0) < 0) st.losses++;
+    if (r.r > 0) st.wins++;
+    else if (r.r < 0) st.losses++;
     else st.flat++;
   }
   st.winRate = st.closed ? st.wins / st.closed : null;
   st.avgR = st.closed ? st.sumR / st.closed : null;
+  st.avgPct = st.closed ? st.sumPct / st.closed : null;
   return st;
 }

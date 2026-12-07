@@ -17,6 +17,7 @@ import { aggTrades, klines, type AggTrade } from "./binance.mts";
 import {
   MAX_SIGNAL_RECORDS,
   WHALE_RETENTION_DAYS,
+  archiveOverflow,
   dayKey,
   emptySignals,
   emptyState,
@@ -127,7 +128,10 @@ async function updateSignals(state: CollectorState, signals: SignalsDoc, now: nu
     }
   }
   await Promise.all(jobs);
-  if (signals.records.length > MAX_SIGNAL_RECORDS) signals.records = signals.records.slice(-MAX_SIGNAL_RECORDS);
+  // Old closed signals are archived, never deleted (open signals always stay in the document).
+  const kept = await archiveOverflow("signals/archive", signals.records, signals.ledger ?? [], MAX_SIGNAL_RECORDS);
+  signals.records = kept.records;
+  signals.ledger = kept.ledger;
   signals.updatedAt = now;
   return updated;
 }

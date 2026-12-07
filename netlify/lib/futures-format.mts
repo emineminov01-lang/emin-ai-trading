@@ -14,6 +14,7 @@ export type FuturesStats = {
   winRate: number | null;
   sumR: number;
   avgR: number | null;
+  openTp1?: number;
   sumPct: number;
   tp1: number;
   tp2: number;
@@ -21,9 +22,10 @@ export type FuturesStats = {
   sl: number;
 };
 
+// Win rate and average R are from closed signals only; open signals are listed apart.
 export function statsLine(st: FuturesStats | null | undefined) {
-  if (!st || !st.closed) return `Kapanan sinyal yok${st?.open ? ` · ${st.open} açık` : ""}`;
-  return `${st.closed} kapanan · ✅ ${st.wins} kazanç · ❌ ${st.losses} kayıp · başarı ${pct(st.winRate, 0)} · toplam ${rFmt(st.sumR)} (fiyat %${st.sumPct.toFixed(2)})${st.open ? ` · ${st.open} açık` : ""}`;
+  if (!st || !st.closed) return `Kapanan sinyal yok${st?.open ? ` · ${st.open} açık (sonuca dahil değil)` : ""}`;
+  return `${st.closed} kapanan · ✅ ${st.wins} kazanç · ❌ ${st.losses} kayıp · başarı ${pct(st.winRate, 0)} · ort. ${rFmt(st.avgR)} · toplam ${rFmt(st.sumR)} (fiyat %${st.sumPct.toFixed(2)})${st.open ? ` · ${st.open} açık (sonuca dahil değil)` : ""}`;
 }
 
 const SEP = "━━━━━━━━━━━━━━━";
@@ -224,6 +226,6 @@ export function futuresPerformanceMessage(bundle: { overall: FuturesStats; byTf:
       out.push(`${DIR_ICON[r.dir]} ${r.symbol} ${TF_LABEL[r.tf]} ${r.dir} · ${esc(STATUS_LABEL[r.status as keyof typeof STATUS_LABEL] ?? r.status)} · ${rFmt(r.r)} · ${dateTR(r.time)}`);
     }
   }
-  out.push("", `<i>Puanlama: TP1/TP2/TP3'te 1/3 kapanış, TP1 sonrası stop girişe, TP2 sonrası TP1'e (kâr koruma); kazanç = R > 0, kayıp = R < 0.</i>`, DISCLAIMER);
+  out.push("", `<i>Puanlama: TP1/TP2/TP3'te 1/3 kapanış, TP1 sonrası stop girişe, TP2 sonrası TP1'e (kâr koruma); kazanç = R > 0, kayıp = R < 0. Başarı oranı ve ortalama R yalnızca kapanan sinyallerden hesaplanır; 15 dk ve 1 saat ayrı ayrı.</i>`, DISCLAIMER);
   return out.join("\n");
 }
