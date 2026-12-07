@@ -276,11 +276,35 @@ export function whaleSignal(pressure, analysis) {
 // ---------------------------------------------------------------------------
 // Signal performance tracking
 // ---------------------------------------------------------------------------
-// Scoring (R = initial risk, entry → stop):
-//   SL before TP1 → LOSS, −1R. TP2 → +2R.
-//   TP1 reached, then price returns to entry → TP1, +1R. Same-candle SL and TP1 → LOSS (conservative).
-//   Opposite signal → REVERSED, open profit/loss in R at that close.
-//   Not resolved after EXPIRY_CANDLES → EXPIRED, open profit/loss in R (at least +1R if TP1 was hit).
+// Scoring (R = initial risk, entry → stop), same plan as the futures signals:
+//   1/3 of the position closes at TP1, 1/3 at TP2 and the rest at TP3 (+2R in total).
+//   After TP1 the stop moves to entry, after TP2 to TP1 (profit protection).
+//   Stop before TP1 → STOP, −1R. A candle that touches the stop and a target counts the stop first.
+//   Opposite signal → REVERSED, not resolved after EXPIRY_CANDLES → EXPIRED: the open part closes
+//   at that price; R is what the plan really made, never rounded up.
+//
+// Records stored before this plan (scoring 1) closed the whole position at TP2 and scored a return to
+// entry after TP1 as +1R. Their stored fields are kept as they are; `realR` gives their real result
+// (TP1 then entry = 0R, TP2 = +2R, expiry/opposite = R at the exit price) for the statistics.
+
+export const SCORING_VERSION = 2;
+export const SPOT_SHARES = [1 / 3, 1 / 3, 1 / 3];
+
+export const SPOT_STATUS_LABEL = {
+  OPEN: "AÇIK",
+  SL: "STOP",
+  BE_TP1: "TP1 + GİRİŞTE KAPANDI",
+  PS_TP2: "TP2 + KÂR KORUMA STOPU",
+  TP3: "TP3 TAMAMLANDI",
+  EXPIRED: "SÜRE DOLDU",
+  REVERSED: "TERS SİNYAL",
+  TP1: "TP1 → GİRİŞ (eski kural)",
+  TP2: "TP2 (eski kural)",
+};
+
+const round4 = (x) => Number(x.toFixed(4));
+const dirSign = (rec) => (rec.dir === "LONG" ? 1 : -1);
+const recRisk = (rec) => (rec.risk > 0 ? rec.risk : Math.abs(rec.entry - rec.sl));
 
 export function newSignalRecord(symbol, tf, a) {
   return {
@@ -294,11 +318,15 @@ export function newSignalRecord(symbol, tf, a) {
     tp2: a.levels.tp2,
     tp3: a.levels.tp3,
     risk: a.levels.risk,
+    rr: [1, 2, 3],
     atr: a.atr,
     rsi: a.rsi,
     candleOpenTime: a.candleOpenTime,
     time: a.candleCloseTime,
     status: "OPEN",
+    scoring: SCORING_VERSION,
+    hits: [false, false, false],
+    stop: a.levels.sl,
     tp1Hit: false,
     r: null,
     closedAt: null,
@@ -307,17 +335,39 @@ export function newSignalRecord(symbol, tf, a) {
   };
 }
 
-function closeRecord(rec, status, r, exit, time) {
+// An OPEN record saved by the older tracker (no TP3, no partial exits) continues on the current
+// plan. Nothing it already recorded is lost: a TP1 it reached stays reached.
+export function upgradeOpenRecord(rec) {
+  if (rec.status !== "OPEN" || rec.scoring === SCORING_VERSION) return rec;
+  const s = dirSign(rec);
+  const risk = recRisk(rec);
+  rec.risk = risk;
+  if (!Number.isFinite(rec.tp3)) rec.tp3 = rec.entry + s * 3 * risk;
+  rec.rr = [rec.tp1, rec.tp2, rec.tp3].map((tp) => round4(Math.abs(tp - rec.entry) / risk));
+  rec.hits = [!!rec.tp1Hit, false, false];
+  rec.stop = rec.tp1Hit ? rec.entry : rec.sl;
+  rec.scoring = SCORING_VERSION;
+  return rec;
+}
+
+const spotRealized = (rec) => rec.hits.reduce((sum, h, i) => sum + (h ? SPOT_SHARES[i] * rec.rr[i] : 0), 0);
+const spotRemaining = (rec) => rec.hits.reduce((sum, h, i) => sum - (h ? SPOT_SHARES[i] : 0), 1);
+
+function closeRecord(rec, status, exit, time) {
   rec.status = status;
-  rec.r = r;
   rec.exit = exit;
   rec.closedAt = time;
+  rec.r = round4(spotRealized(rec) + spotRemaining(rec) * ((dirSign(rec) * (exit - rec.entry)) / rec.risk));
 }
+
+const spotStopStatus = (rec) => (!rec.hits[0] ? "SL" : !rec.hits[1] ? "BE_TP1" : "PS_TP2");
 
 // Advances an OPEN record through closed candles that came after its signal candle.
 export function evaluateRecord(rec, closed) {
   if (rec.status !== "OPEN") return rec;
-  const s = rec.dir === "LONG" ? 1 : -1;
+  upgradeOpenRecord(rec);
+  const s = dirSign(rec);
+  const tps = [rec.tp1, rec.tp2, rec.tp3];
   for (const c of closed) {
     if (c.openTime <= rec.candleOpenTime) continue;
     if (c.openTime <= (rec.lastEval ?? 0)) continue;
@@ -325,33 +375,27 @@ export function evaluateRecord(rec, closed) {
     rec.bars += 1;
     const favorable = s === 1 ? c.high : c.low;
     const adverse = s === 1 ? c.low : c.high;
-    const reached = (lvl) => (s === 1 ? favorable >= lvl : favorable <= lvl);
-    const hitAgainst = (lvl) => (s === 1 ? adverse <= lvl : adverse >= lvl);
-    if (!rec.tp1Hit) {
-      if (hitAgainst(rec.sl)) {
-        closeRecord(rec, "SL", -1, rec.sl, c.closeTime);
-        return rec;
-      }
-      if (reached(rec.tp2)) {
-        closeRecord(rec, "TP2", 2, rec.tp2, c.closeTime);
-        return rec;
-      }
-      if (reached(rec.tp1)) {
-        rec.tp1Hit = true;
-      }
-    } else {
-      if (hitAgainst(rec.entry)) {
-        closeRecord(rec, "TP1", 1, rec.entry, c.closeTime);
-        return rec;
-      }
-      if (reached(rec.tp2)) {
-        closeRecord(rec, "TP2", 2, rec.tp2, c.closeTime);
-        return rec;
+    // Stop first (conservative when one candle touches both the stop and a target).
+    if (s === 1 ? adverse <= rec.stop : adverse >= rec.stop) {
+      closeRecord(rec, spotStopStatus(rec), rec.stop, c.closeTime);
+      return rec;
+    }
+    for (let i = 0; i < 3; i++) {
+      if (!rec.hits[i] && (s === 1 ? favorable >= tps[i] : favorable <= tps[i])) {
+        rec.hits[i] = true;
+        if (i === 0) {
+          rec.tp1Hit = true;
+          rec.stop = rec.entry;
+        }
+        if (i === 1) rec.stop = rec.tp1;
       }
     }
+    if (rec.hits[2]) {
+      closeRecord(rec, "TP3", rec.tp3, c.closeTime);
+      return rec;
+    }
     if (rec.bars >= (EXPIRY_CANDLES[rec.tf] ?? 96)) {
-      const open = (s * (c.close - rec.entry)) / rec.risk;
-      closeRecord(rec, "EXPIRED", rec.tp1Hit ? Math.max(1, open) : open, c.close, c.closeTime);
+      closeRecord(rec, "EXPIRED", c.close, c.closeTime);
       return rec;
     }
   }
@@ -360,28 +404,63 @@ export function evaluateRecord(rec, closed) {
 
 export function reverseRecord(rec, price, time) {
   if (rec.status !== "OPEN") return rec;
-  const s = rec.dir === "LONG" ? 1 : -1;
-  const open = (s * (price - rec.entry)) / rec.risk;
-  closeRecord(rec, "REVERSED", rec.tp1Hit ? Math.max(1, open) : open, price, time);
+  upgradeOpenRecord(rec);
+  closeRecord(rec, "REVERSED", price, time);
   return rec;
 }
 
+// Real result in R of a closed record (null while open or when it cannot be determined).
+export function realR(rec) {
+  if (!rec || rec.status === "OPEN") return null;
+  if (rec.scoring === SCORING_VERSION) return Number.isFinite(rec.r) ? rec.r : null;
+  const risk = recRisk(rec);
+  switch (rec.status) {
+    case "SL":
+      return -1;
+    case "TP1": // TP1 reached, then the stop at entry closed the whole position
+      return 0;
+    case "TP2": // whole position closed at TP2
+      return 2;
+    case "EXPIRED":
+    case "REVERSED":
+      return Number.isFinite(rec.exit) && risk > 0 ? round4((dirSign(rec) * (rec.exit - rec.entry)) / risk) : null;
+    default:
+      return Number.isFinite(rec.r) ? rec.r : null;
+  }
+}
+
+// Which targets a record reached (current and older records).
+export function targetHits(rec) {
+  if (Array.isArray(rec.hits)) return rec.hits;
+  return [!!rec.tp1Hit || rec.status === "TP2", rec.status === "TP2", false];
+}
+
+// Performance from CLOSED records only: win rate = wins / closed, average R = sum of real R / closed.
+// Open records are counted as open and nothing else; a closed record without a real R is `invalid`.
 export function performanceStats(records) {
-  const st = { total: records.length, open: 0, closed: 0, wins: 0, losses: 0, tp1: 0, tp2: 0, sl: 0, expired: 0, reversed: 0, sumR: 0 };
+  const st = { total: records.length, open: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, expired: 0, reversed: 0, sumR: 0 };
   for (const r of records) {
     if (r.status === "OPEN") {
       st.open++;
       continue;
     }
+    const R = realR(r);
+    if (R === null) {
+      st.invalid++;
+      continue;
+    }
     st.closed++;
-    st.sumR += r.r ?? 0;
-    if (r.status === "TP1") st.tp1++;
-    if (r.status === "TP2") st.tp2++;
+    st.sumR += R;
+    const h = targetHits(r);
+    if (h[0]) st.tp1++;
+    if (h[1]) st.tp2++;
+    if (h[2]) st.tp3++;
     if (r.status === "SL") st.sl++;
     if (r.status === "EXPIRED") st.expired++;
     if (r.status === "REVERSED") st.reversed++;
-    if ((r.r ?? 0) > 0) st.wins++;
-    else st.losses++;
+    if (R > 0) st.wins++;
+    else if (R < 0) st.losses++;
+    else st.flat++;
   }
   st.winRate = st.closed ? st.wins / st.closed : null;
   st.avgR = st.closed ? st.sumR / st.closed : null;

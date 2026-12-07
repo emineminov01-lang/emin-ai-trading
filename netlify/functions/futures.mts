@@ -35,7 +35,7 @@ export default panelOnly(async (req: Request) => {
         source,
         lastRun: doc.lastRun,
         trackingSince: doc.trackingSince,
-        stats: statsBundle(doc.records),
+        stats: statsBundle(doc.records, doc.ledger),
         open: doc.records.filter((r) => r.status === "OPEN"),
         history: doc.records.filter((r) => r.status !== "OPEN").slice(-100).reverse(),
         rules: { tick: FUTURES_TICK, validityMs: VALIDITY_MS },

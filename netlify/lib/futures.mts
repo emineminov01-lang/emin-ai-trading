@@ -6,6 +6,7 @@
 //
 // Blobs (store "emin-ai-trading"):
 //   futures/signals   tracked futures signals, latest state per coin/timeframe, data source health
+//   futures/archive/YYYY-MM  older closed signals moved out of futures/signals (never deleted)
 import { TIMEFRAMES, parseKlines, closedOnly } from "../../public/js/engine.js";
 import {
   FUTURES_SYMBOLS,
@@ -15,7 +16,7 @@ import {
   reverseFutures,
   trackFutures,
 } from "../../public/js/futures.js";
-import { readJSON, writeJSON } from "./store.mts";
+import { archiveOverflow, readJSON, withLedger, writeJSON } from "./store.mts";
 
 const HOSTS = [
   { base: "https://fapi.binance.com", name: "Binance Futures (fapi)" },
@@ -27,6 +28,8 @@ const FUTURES_KLINE_LIMIT = 1000;
 
 export type FuturesDoc = {
   records: any[];
+  // Compact copy of every archived closed signal: statistics always cover the whole history.
+  ledger: any[];
   latest: Record<string, any>;
   lastCandle: Record<string, number>;
   lastRun: number | null;
@@ -36,6 +39,7 @@ export type FuturesDoc = {
 
 export const emptyFuturesDoc = (): FuturesDoc => ({
   records: [],
+  ledger: [],
   latest: {},
   lastCandle: {},
   lastRun: null,
@@ -119,6 +123,7 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
   const events: FuturesEvent[] = [];
   const errors: string[] = [];
   const updated: string[] = [];
+  const trackFailed = new Set<string>();
 
   // 1) Advance open signals with 1-minute futures candles (stop / targets / expiry).
   await Promise.all(
@@ -127,7 +132,10 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
       .map((rec) =>
         track(api, rec, now)
           .then((ev) => events.push(...ev))
-          .catch((e) => errors.push(`takip ${rec.symbol}-${rec.tf}: ${e?.message ?? e}`)),
+          .catch((e) => {
+            trackFailed.add(rec.id);
+            errors.push(`takip ${rec.symbol}-${rec.tf}: ${e?.message ?? e}`);
+          }),
       ),
   );
 
@@ -151,6 +159,7 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
       jobs.push(
         (async () => {
           let ev: any;
+          let retry = false;
           try {
             const closed = closedOnly(await futuresKlines(api, symbol, tf), now);
             ev = evaluateFutures(symbol, tf, closed, prices[symbol], now);
@@ -165,6 +174,11 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
               ev = { ...ev, state: "BEKLE", reasons: ["Bu mumun sinyali zaten gönderildi"], signal: undefined };
             } else if (open && open.dir === sig.dir) {
               ev = { ...ev, state: "BEKLE", reasons: [`Aynı yönde aktif ${sig.dir} sinyali sürüyor; tekrar gönderilmedi`], signal: undefined };
+            } else if (open && trackFailed.has(open.id)) {
+              // The open signal could not be brought up to date: closing it as REVERSED now could hide a
+              // stop or target that already happened. Try again on the next run.
+              ev = { ...ev, state: "BEKLE", reasons: ["Açık sinyalin takibi güncellenemedi; ters sinyal bir sonraki taramada denenecek"], signal: undefined };
+              retry = true;
             } else {
               if (open) {
                 const r = reverseFutures(open, sig.entry, sig.time);
@@ -176,7 +190,7 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
             }
           }
           doc.latest[key] = ev;
-          if (ev.analysis) doc.lastCandle[key] = ev.candleOpenTime;
+          if (ev.analysis && !retry) doc.lastCandle[key] = ev.candleOpenTime;
           updated.push(key);
         })(),
       );
@@ -184,11 +198,10 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
   }
   await Promise.all(jobs);
 
-  if (doc.records.length > MAX_FUTURES_RECORDS) {
-    const open = doc.records.filter((r) => r.status === "OPEN");
-    const closedRecs = doc.records.filter((r) => r.status !== "OPEN").slice(-(MAX_FUTURES_RECORDS - open.length));
-    doc.records = [...closedRecs, ...open].sort((a, b) => a.time - b.time);
-  }
+  // Old closed signals are archived, never deleted; statistics keep counting them through the ledger.
+  const kept = await archiveOverflow("futures/archive", doc.records, doc.ledger ?? [], MAX_FUTURES_RECORDS);
+  doc.records = kept.records;
+  doc.ledger = kept.ledger;
   const anyOk = Object.values(prices).some(Boolean) || updated.some((k) => doc.latest[k]?.state !== "VERI_YOK");
   doc.source = { name: api.source(), ok: anyOk && errors.length === 0, error: errors.length ? errors.slice(0, 5).join(" · ") : null, at: now };
   doc.lastRun = now;
@@ -226,10 +239,15 @@ export async function liveFuturesView(now = Date.now(), api: FuturesApi = create
   return { latest, prices, source: { name: api.source(), ok: errors.length === 0, error: errors.length ? errors.slice(0, 5).join(" · ") : null, at: now } };
 }
 
-export function statsBundle(records: any[]) {
-  const byTf: Record<string, unknown> = {};
-  for (const tf of Object.keys(TIMEFRAMES)) byTf[tf] = futuresStats(records.filter((r) => r.tf === tf));
-  const bySymbol: Record<string, unknown> = {};
-  for (const s of FUTURES_SYMBOLS) bySymbol[s] = futuresStats(records.filter((r) => r.symbol === s));
-  return { overall: futuresStats(records), byTf, bySymbol };
+// Overall, per timeframe (15m and 1h computed separately), per coin and per coin+timeframe.
+// `ledger` holds archived closed signals so the numbers cover the whole history.
+export function statsBundle(records: any[], ledger: any[] = []) {
+  const all = withLedger(records, ledger);
+  const byTf: Record<string, any> = {};
+  for (const tf of Object.keys(TIMEFRAMES)) byTf[tf] = futuresStats(all.filter((r) => r.tf === tf));
+  const bySymbol: Record<string, any> = {};
+  for (const s of FUTURES_SYMBOLS) bySymbol[s] = futuresStats(all.filter((r) => r.symbol === s));
+  const bySymbolTf: Record<string, any> = {};
+  for (const s of FUTURES_SYMBOLS) for (const tf of Object.keys(TIMEFRAMES)) bySymbolTf[`${s}-${tf}`] = futuresStats(all.filter((r) => r.symbol === s && r.tf === tf));
+  return { overall: futuresStats(all), byTf, bySymbol, bySymbolTf };
 }

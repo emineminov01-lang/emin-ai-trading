@@ -478,3 +478,96 @@ test("Telegram hourly futures summary: 15 dk and 1 saat as separate messages, fi
   assert.equal(tg2.sent().length, 1);
   assert.match(tg2.sent()[0].body.text, /15 dakika/);
 });
+
+// ---------------------------------------------------------------------------
+// Performance audit: closed-only statistics, timeframes apart, no data loss
+// ---------------------------------------------------------------------------
+
+test("SHORT: TP1 → TP2 → TP3 = +2R; every level is stored on the record", () => {
+  const rec = newFuturesRecord(baseSignal("SHORT"));
+  assert.deepEqual([rec.entry, rec.sl, rec.tp1, rec.tp2, rec.tp3, rec.stop], [100, 102, 98, 96, 94, 102]);
+  const ev = trackFutures(rec, [m1(1, 100, 100.5, 97.9, 98), m1(2, 98, 99, 95.9, 96), m1(3, 96, 97, 93.9, 94)]);
+  assert.deepEqual(ev.map((e) => e.type), ["TP1", "TP2", "TP3"]);
+  assert.deepEqual([rec.status, rec.r, rec.exit, rec.hits], ["TP3", 2, 94, [true, true, true]]);
+  // Stop after TP1 only → the rest closes at entry: +0.33R, counted as a win (R > 0).
+  const be = newFuturesRecord(baseSignal("SHORT"));
+  trackFutures(be, [m1(1, 100, 100.5, 97.9, 98), m1(2, 98, 100, 97, 100)]);
+  assert.deepEqual([be.status, be.r, be.exit], ["BE_TP1", 0.3333, 100]);
+});
+
+test("stats: open signals are never counted as closed, not even after TP1; R = 0 is not a loss", () => {
+  const openTp1 = newFuturesRecord(baseSignal());
+  trackFutures(openTp1, [m1(1, 100, 102.2, 100.5, 102)]);
+  assert.equal(openTp1.status, "OPEN");
+  assert.deepEqual(openTp1.hits, [true, false, false]);
+  const only = futuresStats([openTp1]);
+  assert.deepEqual([only.open, only.openTp1, only.closed, only.tp1, only.wins, only.winRate, only.avgR], [1, 1, 0, 0, 0, null, null]);
+
+  const flat = newFuturesRecord(baseSignal());
+  reverseFutures(flat, 100, 2_000_000_000);
+  const loss = newFuturesRecord(baseSignal());
+  trackFutures(loss, [m1(1, 100, 100.5, 97.5, 98)]);
+  const st = futuresStats([flat, loss, openTp1, { status: "SL", r: null }]);
+  assert.deepEqual([st.closed, st.open, st.wins, st.losses, st.flat, st.invalid], [2, 1, 0, 1, 1, 1]);
+  assert.equal(st.winRate, 0);
+  assert.equal(st.avgR, -0.5);
+});
+
+test("stats bundle: 15m and 1h computed separately, per coin and coin+timeframe", () => {
+  const mk = (symbol, tf, r) => ({ id: `${symbol}-${tf}-${r}`, symbol, tf, status: r === null ? "OPEN" : r < 0 ? "SL" : "TP3", r, pnlPct: r, hits: [r > 0, r > 0, r > 0] });
+  const recs = [mk("BTC", "15m", 2), mk("BTC", "15m", -1), mk("ETH", "1h", -1), mk("XRP", "1h", 2), mk("SOL", "1h", null)];
+  const b = fut.statsBundle(recs);
+  assert.deepEqual([b.byTf["15m"].closed, b.byTf["15m"].wins, b.byTf["15m"].avgR], [2, 1, 0.5]);
+  assert.deepEqual([b.byTf["1h"].closed, b.byTf["1h"].open, b.byTf["1h"].avgR], [2, 1, 0.5]);
+  assert.equal(b.bySymbolTf["BTC-15m"].closed, 2);
+  assert.equal(b.bySymbolTf["BTC-1h"].closed, 0);
+  assert.equal(b.bySymbolTf["SOL-1h"].open, 1);
+  for (const s of ["BTC", "ETH", "XRP", "SOL"]) assert.ok(b.bySymbol[s], s);
+  assert.equal(b.overall.closed, 4);
+  assert.match(fmt.statsLine(b.byTf["1h"]), /2 kapanan · ✅ 1 kazanç · ❌ 1 kayıp · başarı %50 · ort\. \+0\.50R .* 1 açık \(sonuca dahil değil\)/);
+});
+
+test("old closed signals are archived, never deleted; statistics stay the same", async () => {
+  await reset();
+  const recs = [];
+  for (let i = 0; i < 5; i++) {
+    const r = newFuturesRecord({ ...baseSignal(), id: `BTC-15m-${i}`, time: Date.UTC(2026, 10, 1 + i) });
+    if (i < 4) trackFutures(r, [{ openTime: Math.ceil(r.time / 60_000) * 60_000, closeTime: Math.ceil(r.time / 60_000) * 60_000 + 59_999, high: i % 2 ? 106.5 : 100.5, low: i % 2 ? 100.5 : 97, close: 100 }]);
+    recs.push(r);
+  }
+  assert.equal(recs.filter((r) => r.status === "OPEN").length, 1);
+  const before = fut.statsBundle(recs);
+  const kept = await store.archiveOverflow("futures/archive", recs, [], 3);
+  assert.equal(kept.records.length, 3);
+  assert.equal(kept.archived, 2);
+  assert.ok(kept.records.some((r) => r.status === "OPEN"), "open signals always stay");
+  assert.deepEqual(fut.statsBundle(kept.records, kept.ledger), before);
+  const archived = await store.readJSON("futures/archive/2026-11", [], true);
+  assert.deepEqual(archived.map((r) => r.id), ["BTC-15m-0", "BTC-15m-1"]);
+  assert.equal(archived[0].sl, 98, "the full record with every level is archived");
+  // Running again never duplicates.
+  const again = await store.archiveOverflow("futures/archive", [...recs.slice(0, 2), ...kept.records], kept.ledger, 3);
+  assert.equal(again.ledger.length, 2);
+  assert.equal((await store.readJSON("futures/archive/2026-11", [], true)).length, 2);
+});
+
+test("collector: an open signal whose tracking failed is not closed by an opposite signal", async () => {
+  await reset();
+  const old = newFuturesRecord({ ...baseSignal("SHORT"), id: "SOL-15m-old", symbol: "SOL", entry: SIG_LAST.close, sl: SIG_LAST.close * 1.02, tp1: SIG_LAST.close * 0.98, tp2: SIG_LAST.close * 0.96, tp3: SIG_LAST.close * 0.94, risk: SIG_LAST.close * 0.02, time: SIG_NOW - 3600_000, validUntil: SIG_NOW + 3600_000 });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [old], trackingSince: 1 });
+  const base = fakeBinance({ now: SIG_NOW });
+  let fail = true;
+  const f = async (url) => (fail && new URL(String(url)).searchParams.get("interval") === "1m" ? new Response("err", { status: 500 }) : base(url));
+  const r1 = await fut.runFutures(SIG_NOW, fut.createFuturesApi(f));
+  assert.deepEqual(r1.events, []);
+  assert.equal(r1.doc.records.length, 1);
+  assert.equal(r1.doc.records[0].status, "OPEN");
+  assert.match(r1.doc.latest["SOL-15m"].reasons[0], /takibi güncellenemedi/);
+  assert.ok(r1.errors.some((e) => /takip SOL-15m/.test(e)));
+  // Next run (tracking works again): the opposite signal closes the old one and is recorded.
+  fail = false;
+  const r2 = await fut.runFutures(SIG_NOW + 30_000, fut.createFuturesApi(f));
+  assert.deepEqual(r2.events.map((e) => e.type), ["REVERSED", "NEW"]);
+  assert.equal(r2.doc.records.find((r) => r.id === "SOL-15m-old").status, "REVERSED");
+  assert.ok(Array.isArray(r2.doc.ledger));
+});
