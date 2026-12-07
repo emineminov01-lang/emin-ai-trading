@@ -76,10 +76,10 @@ test("closedOnly drops the still-forming candle", () => {
 
 test("ATR stop: structural stop with buffer, clamped to 1–3 ATR", () => {
   assert.equal(tradeLevels("BEKLE", 100, 2, 99, 101), null);
-  assert.deepEqual(tradeLevels("LONG", 100, 2, 99, 105), { sl: 98, tp1: 102, tp2: 104, risk: 2 });
-  assert.deepEqual(tradeLevels("LONG", 100, 2, 80, 105), { sl: 94, tp1: 106, tp2: 112, risk: 6 });
+  assert.deepEqual(tradeLevels("LONG", 100, 2, 99, 105), { sl: 98, tp1: 102, tp2: 104, tp3: 106, risk: 2 });
+  assert.deepEqual(tradeLevels("LONG", 100, 2, 80, 105), { sl: 94, tp1: 106, tp2: 112, tp3: 118, risk: 6 });
   const short = tradeLevels("SHORT", 100, 2, 95, 102);
-  assert.deepEqual(short, { sl: 103, tp1: 97, tp2: 94, risk: 3 });
+  assert.deepEqual(short, { sl: 103, tp1: 97, tp2: 94, tp3: 91, risk: 3 });
 });
 
 function synthCandles(n, f) {

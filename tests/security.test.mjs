@@ -115,7 +115,7 @@ test("/durum is routed to the system status, not to a whale message", async () =
     assert.equal(sent.length, 1, "exactly one reply");
     const t = sent[0].body.text;
     assert.equal(sent[0].body.chat_id, OWNER);
-    assert.doesNotMatch(t, /BALİNA HAREKETLERİ/);
+    assert.doesNotMatch(t, /BALİNA (HAREKETLERİ|BİLDİRİMİ)/);
     assert.match(t, /SİSTEM DURUMU/);
     assert.match(t, /Bot bağlantısı[\s\S]*Telegram: ✅ bağlı \(@EminAITrading2026Bot\)/);
     assert.match(t, /Webhook: ✅ aktif · bekleyen komut 0/);
@@ -204,7 +204,7 @@ test("whale alerts still reach the owner; unauthorized subscribers get nothing",
   const r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg);
   assert.equal(r.sent, 1);
   assert.equal(tg.sent()[0].body.chat_id, OWNER);
-  assert.match(tg.sent()[0].body.text, /BALİNA HAREKETLERİ/);
+  assert.match(tg.sent()[0].body.text, /BALİNA BİLDİRİMİ/);
 });
 
 test("webhook requires the secret token header", async () => {
