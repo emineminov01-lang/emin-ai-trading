@@ -905,7 +905,7 @@ ${reasons(open.reasons)}
 </div>`;
 }
 if(!latest)return `<div class="card">${head}<div class="muted">Henüz analiz edilmedi</div></div>`;
-if(latest.state==="VERI_YOK")return `<div class="card">${head}<div class="signal red">VERİ YOK</div>${reasons(latest.reasons)}<div class="note">Sinyal gönderilmez.</div></div>`;
+if(latest.state==="VERI_YOK")return `<div class="card">${head}<div class="signal red">BEKLE</div>${reasons(latest.reasons)}<div class="note">Veri eksik veya eski — sinyal gönderilmez.</div></div>`;
 if(latest.state==="SIGNAL"&&latest.signal){
 const x=latest.signal;
 return `<div class="card">${head}

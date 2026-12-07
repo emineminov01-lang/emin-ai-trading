@@ -248,13 +248,27 @@ test("commands: /start, /zaman, /esik, /durum, /sinyal, /btc", async () => {
     assert.equal((await bot.getSubscriber(777)).minWhaleUsd, 2_000_000);
     await send("/durum");
     assert.match(tg.sent().at(-1).body.text, /Otomatik işlem: <b>KAPALI<\/b>/);
-    await send("/sinyal");
+    await send("/spot");
     const sig = tg.sent().at(-1).body.text;
+    assert.match(sig, /SPOT GÖSTERGE ÖZETİ/);
     assert.match(sig, /15 dk/);
     assert.match(sig, /1 saat/);
     for (const s of ["BTC", "ETH", "XRP", "SOL"]) assert.match(sig, new RegExp(`<b>${s}</b> (LONG|SHORT|BEKLE)`));
+    // /sinyal shows the futures signals: one message for 15 dakika, one for 1 saat.
+    const before = tg.sent().length;
+    await send("/sinyal");
+    const fut = tg.sent().slice(before).map((c) => c.body.text);
+    assert.equal(fut.length, 2);
+    assert.match(fut[0], /VADELİ SİNYALLER[\s\S]*Zaman dilimi: 15 dakika/);
+    assert.match(fut[1], /VADELİ SİNYALLER[\s\S]*Zaman dilimi: 1 saat/);
+    for (const s of ["BTC", "ETH", "XRP", "SOL"]) for (const t of fut) assert.match(t, new RegExp(`(${s} BEKLE|— ${s}/USDT)`));
+    await send("/sinyal15");
+    assert.match(tg.sent().at(-1).body.text, /Zaman dilimi: 15 dakika/);
     await send("/btc");
-    assert.match(tg.sent().at(-1).body.text, /BTC\/USDT ANALİZ/);
+    const coin = tg.sent().at(-1).body.text;
+    assert.match(coin, /BTC\/USDT ANALİZ — Binance Vadeli/);
+    assert.match(coin, /15 dakika[\s\S]*1 saat/);
+    assert.match(coin, /Balina/);
     assert.ok(tg.sent().every((c) => c.body.parse_mode === "HTML"));
   } finally {
     restore();
@@ -270,12 +284,13 @@ test("panel send goes to TELEGRAM_CHAT_ID with a cooldown", async () => {
     const r1 = await bot.sendPanelSignals(now, tg);
     assert.equal(r1.ok, true);
     assert.equal(tg.sent()[0].body.chat_id, OWNER);
-    assert.match(tg.sent()[0].body.text, /PANEL — VADELİ SİNYALLER/);
-    assert.match(tg.sent()[0].body.text, /⏱ 15 dk[\s\S]*⏱ 1 saat/);
+    assert.equal(tg.sent().length, 2);
+    assert.match(tg.sent()[0].body.text, /PANEL — VADELİ SİNYALLER[\s\S]*Zaman dilimi: 15 dakika/);
+    assert.match(tg.sent()[1].body.text, /PANEL — VADELİ SİNYALLER[\s\S]*Zaman dilimi: 1 saat/);
     const r2 = await bot.sendPanelSignals(now + 10_000, tg);
     assert.equal(r2.ok, false);
     assert.equal(r2.status, 429);
-    assert.equal(tg.sent().length, 1);
+    assert.equal(tg.sent().length, 2);
   } finally {
     restore();
   }
@@ -290,6 +305,17 @@ test("invalid token is reported and blocks webhook registration", async () => {
   const w = await bot.ensureWebhook(Date.now(), tg);
   assert.equal(w.skipped, "invalid token");
   assert.ok(!tg.calls.some((c) => c.method === "setWebhook"));
+});
+
+test("long messages are split on line boundaries under the Telegram limit", async () => {
+  const text = Array.from({ length: 300 }, (_, i) => `<b>satır ${i}</b> ${"x".repeat(20)}`).join("\n");
+  const parts = tgLib.splitMessage(text);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p) => p.length <= tgLib.MAX_MESSAGE_CHARS));
+  assert.equal(parts.join("\n"), text);
+  const tg = fakeTelegram();
+  await tgLib.sendMessage(tg, 1, text);
+  assert.equal(tg.sent().length, parts.length);
 });
 
 test("valid token registers the webhook with a secret", async () => {

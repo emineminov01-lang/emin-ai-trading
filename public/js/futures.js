@@ -109,6 +109,45 @@ export function signalReasons(symbol, a, dir) {
   ];
 }
 
+// Short, plain-Turkish explanation of RSI, EMA, MACD and volume for one analysis (signal or BEKLE).
+// `a` needs e50, e200, rsi, macd { line, signal }, volume, avgVol. Returns { ema, rsi, macd, volume }.
+export function indicatorNotes(a) {
+  if (!a) return null;
+  const up = a.e50 > a.e200;
+  const macdUp = a.macd && a.macd.line > a.macd.signal;
+  const rsi = a.rsi;
+  const rsiNote = !Number.isFinite(rsi)
+    ? "hesaplanamadı"
+    : rsi >= 70
+      ? "aşırı alım bölgesi (≥70), geri çekilme riski"
+      : rsi <= 30
+        ? "aşırı satım bölgesi (≤30), tepki yükselişi riski"
+        : rsi > 50
+          ? "50'nin üzerinde, alıcılar güçlü"
+          : rsi < 50
+            ? "50'nin altında, satıcılar güçlü"
+            : "nötr (50)";
+  const volX = a.avgVol > 0 && Number.isFinite(a.volume) ? a.volume / a.avgVol : null;
+  return {
+    ema: `EMA 50 ${up ? "EMA 200'ün üzerinde → yükseliş trendi" : "EMA 200'ün altında → düşüş trendi"}`,
+    rsi: `${f1(rsi)} → ${rsiNote}`,
+    macd: `MACD çizgisi sinyal çizgisinin ${macdUp ? "üzerinde → momentum yukarı" : "altında → momentum aşağı"}`,
+    volume: volX === null ? "hesaplanamadı" : `son mum 20 mum ortalamasının ${volX.toFixed(2)} katı → ${volX >= 1 ? "hareket hacimle destekleniyor" : "hacim zayıf, onay yok"}`,
+  };
+}
+
+// A signal may only be announced when every mandatory field is present and the levels are in the
+// right order for its direction (LONG: SL < giriş < TP1 < TP2 < TP3, SHORT: tersi).
+export function isCompleteSignal(rec) {
+  if (!rec || (rec.dir !== "LONG" && rec.dir !== "SHORT") || !FUTURES_SYMBOLS.includes(rec.symbol) || !VALIDITY_MS[rec.tf]) return false;
+  const nums = [rec.entry, rec.sl, rec.tp1, rec.tp2, rec.tp3, rec.risk, rec.time, rec.validUntil];
+  if (!nums.every(Number.isFinite) || !(rec.entry > 0) || !(rec.risk > 0)) return false;
+  if (!Array.isArray(rec.rr) || rec.rr.length !== 3 || !rec.rr.every(Number.isFinite)) return false;
+  return rec.dir === "LONG"
+    ? rec.sl < rec.entry && rec.entry < rec.tp1 && rec.tp1 < rec.tp2 && rec.tp2 < rec.tp3
+    : rec.sl > rec.entry && rec.entry > rec.tp1 && rec.tp1 > rec.tp2 && rec.tp2 > rec.tp3;
+}
+
 // Why there is no signal: which conditions are missing.
 export function waitReasons(symbol, a) {
   const up = a.e50 > a.e200;
@@ -170,6 +209,9 @@ export function evaluateFutures(symbol, tf, closed, price, now = Date.now()) {
   const check = checkCandles(closed, tf, now);
   if (!check.ok) return { ...base, state: "VERI_YOK", reasons: [check.reason] };
   const a = analyzeCandles(closed);
+  if (![a.e50, a.e200, a.rsi, a.macd?.line, a.macd?.signal, a.atr, a.volume, a.avgVol].every(Number.isFinite) || !(a.atr > 0)) {
+    return { ...base, state: "VERI_YOK", reasons: ["Gösterge verisi hesaplanamadı (eksik veri)"] };
+  }
   const summary = summarizeAnalysis(a);
   const out = { ...base, analysis: summary, candleOpenTime: a.candleOpenTime };
   if (a.direction === "BEKLE") return { ...out, state: "BEKLE", reasons: waitReasons(symbol, a) };
@@ -213,6 +255,7 @@ export function evaluateFutures(symbol, tf, closed, price, now = Date.now()) {
       candleOpenTime: a.candleOpenTime,
       candleCloseTime: a.candleCloseTime,
       priceTime: price.time,
+      analysis: { e50: a.e50, e200: a.e200, rsi: a.rsi, macd: { line: a.macd.line, signal: a.macd.signal }, volume: a.volume, avgVol: a.avgVol },
       time,
       validUntil: time + VALIDITY_MS[tf],
       reasons: signalReasons(symbol, a, a.direction),

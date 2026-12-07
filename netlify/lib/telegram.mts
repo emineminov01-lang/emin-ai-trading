@@ -71,8 +71,33 @@ export function createTelegram(token: string, fetchImpl: typeof fetch = fetch): 
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// sendMessage with one retry when Telegram asks to slow down (HTTP 429).
+// Telegram accepts at most 4096 characters per message. Long texts are split on line boundaries
+// (every line of our messages closes its own HTML tags, so each part stays valid HTML).
+export const MAX_MESSAGE_CHARS = 3900;
+export function splitMessage(text: string, max = MAX_MESSAGE_CHARS): string[] {
+  if (text.length <= max) return [text];
+  const parts: string[] = [];
+  let cur = "";
+  for (const line of text.split("\n")) {
+    const l = line.length > max ? line.slice(0, max) : line;
+    if (cur && cur.length + 1 + l.length > max) {
+      parts.push(cur);
+      cur = l;
+    } else cur = cur ? `${cur}\n${l}` : l;
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+// sendMessage with one retry when Telegram asks to slow down (HTTP 429). Over-long texts are sent in parts.
 export async function sendMessage(tg: TelegramClient, chatId: number | string, text: string, extra: Record<string, unknown> = {}) {
+  const parts = splitMessage(text);
+  let last: any;
+  for (const part of parts) last = await sendOne(tg, chatId, part, extra);
+  return last;
+}
+
+async function sendOne(tg: TelegramClient, chatId: number | string, text: string, extra: Record<string, unknown>) {
   const body = { chat_id: chatId, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...extra };
   try {
     return await tg("sendMessage", body);

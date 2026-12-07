@@ -119,13 +119,13 @@ export function signalLine(symbol: string, a: any | null, ws?: WhaleSig | null) 
 
 export type OverviewRow = { symbol: string; a: any | null; ws?: WhaleSig | null };
 
-export function signalsOverview(sections: Array<{ tf: string; rows: OverviewRow[] }>, now = Date.now(), title = "SİNYALLER") {
+export function signalsOverview(sections: Array<{ tf: string; rows: OverviewRow[] }>, now = Date.now(), title = "SPOT GÖSTERGE ÖZETİ") {
   const out = [`📊 <b>EMIN AI TRADING — ${esc(title)}</b>`, `<i>${dateTR(now)} (TSİ) · kapanmış mumlar</i>`];
   for (const { tf, rows } of sections) {
     out.push("", `<b>⏱ ${TF_LABEL[tf] ?? tf}</b>`);
     for (const r of rows) out.push(signalLine(r.symbol, r.a, r.ws));
   }
-  out.push("", "Detay için: /btc /eth /xrp /sol", DISCLAIMER);
+  out.push("", "<i>Spot mumlarla gösterge özeti; işlem sinyali değildir. Vadeli sinyaller için: /sinyal</i>", DISCLAIMER);
   return out.join("\n");
 }
 
@@ -215,17 +215,17 @@ export function whaleSummaryMessage(recent: WhaleRow[], pressure: CoinPressure, 
 
 export const HELP = [
   `🤖 <b>EMIN AI TRADING Bot</b>`,
-  `BTC, ETH, XRP ve SOL için LONG / SHORT / BEKLE sinyalleri ve balina alım-satım bildirimleri.`,
+  `BTC, ETH, XRP ve SOL için Binance Vadeli LONG / SHORT / BEKLE sinyalleri ve balina alım-satım bildirimleri.`,
   ``,
-  `<b>Vadeli (Binance Futures)</b>`,
-  `/vadeli — 15 dk ve 1 saat LONG / SHORT / BEKLE (giriş, TP1–TP3, stop, R/K)`,
-  `/performans — kazanç, kayıp ve başarı oranı`,
-  ``,
-  `<b>Spot analiz</b>`,
-  `/sinyal — 15 dk ve 1 saat spot sinyalleri`,
+  `<b>Vadeli sinyaller (Binance Futures)</b>`,
+  `/sinyal veya /vadeli — 15 dakika ve 1 saat sinyalleri (ayrı mesajlar)`,
   `/sinyal15 — yalnızca 15 dakika`,
   `/sinyal1h — yalnızca 1 saat`,
-  `/btc /eth /xrp /sol — coin detayı (stop, hedefler, göstergeler, balina)`,
+  `/btc /eth /xrp /sol — coin detayı (giriş, hedefler, stop, göstergeler, balina)`,
+  `/performans — kazanç, kayıp ve başarı oranı`,
+  ``,
+  `<b>Diğer</b>`,
+  `/spot — spot piyasa gösterge özeti`,
   `/balina — 15 dk / 1 saat balina baskısı ve son büyük işlemler`,
   `/bakiye — Bitvavo hesap bakiyesi (yalnızca sahip sohbeti, salt okuma)`,
   ``,
@@ -257,15 +257,16 @@ export function settingsText(sub: Subscriber | null) {
 }
 
 export const BOT_COMMANDS = [
-  { command: "vadeli", description: "Vadeli LONG/SHORT sinyalleri (15 dk / 1 saat)" },
+  { command: "sinyal", description: "Vadeli LONG/SHORT sinyalleri (15 dk ve 1 saat ayrı)" },
+  { command: "sinyal15", description: "15 dakika vadeli sinyalleri" },
+  { command: "sinyal1h", description: "1 saat vadeli sinyalleri" },
+  { command: "vadeli", description: "Vadeli sinyaller (15 dk ve 1 saat ayrı)" },
   { command: "performans", description: "Vadeli sinyal kazanç/kayıp ve başarı oranı" },
-  { command: "sinyal", description: "15 dk ve 1 saat spot sinyalleri" },
-  { command: "sinyal15", description: "15 dakika sinyalleri" },
-  { command: "sinyal1h", description: "1 saat sinyalleri" },
-  { command: "btc", description: "BTC detaylı analiz" },
-  { command: "eth", description: "ETH detaylı analiz" },
-  { command: "xrp", description: "XRP detaylı analiz" },
-  { command: "sol", description: "SOL detaylı analiz" },
+  { command: "btc", description: "BTC vadeli analiz" },
+  { command: "eth", description: "ETH vadeli analiz" },
+  { command: "xrp", description: "XRP vadeli analiz" },
+  { command: "sol", description: "SOL vadeli analiz" },
+  { command: "spot", description: "Spot piyasa gösterge özeti" },
   { command: "balina", description: "Balina alım/satım özeti" },
   { command: "bakiye", description: "Bitvavo bakiyesi (yalnızca sahip)" },
   { command: "start", description: "Bildirimlere abone ol" },

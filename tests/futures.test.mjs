@@ -12,6 +12,7 @@ import {
   evaluateFutures,
   futuresLevels,
   futuresStats,
+  isCompleteSignal,
   newFuturesRecord,
   reverseFutures,
   roundToTick,
@@ -322,12 +323,46 @@ function fakeTelegram() {
   return tg;
 }
 
-test("Telegram signal message contains every mandatory field", () => {
-  const rec = newFuturesRecord({ ...baseSignal("SHORT"), reasons: ["EMA 50 < EMA 200: düşüş trendi"] });
-  const msg = fmt.futuresSignalMessage(rec, futuresStats([]));
-  for (const re of [/BTC\/USDT · SHORT/, /15 dk/, /Giriş: <b>100\.00<\/b>/, /TP1: <b>98\.00<\/b>/, /TP2: <b>96\.00<\/b>/, /TP3: <b>94\.00<\/b>/, /Stop Loss: <b>102\.00<\/b>/, /Risk\/Kazanç: TP1 1:1\.00 · TP2 1:2\.00 · TP3 1:3\.00/, /Sinyal nedeni/, /düşüş trendi/, /Sinyal zamanı/, /Geçerlilik: <b>4 saat<\/b>/, /otomatik işlem açılmaz/]) {
+const ANALYSIS_SHORT = { e50: 99, e200: 101, rsi: 41.26, macd: { line: -0.5, signal: -0.2 }, volume: 150, avgVol: 100 };
+const ANALYSIS_LONG = { e50: 101, e200: 99, rsi: 58.3, macd: { line: 0.5, signal: 0.2 }, volume: 145, avgVol: 100 };
+
+test("Telegram signal message contains every mandatory field (SHORT and LONG)", () => {
+  const short = newFuturesRecord({ ...baseSignal("SHORT"), analysis: ANALYSIS_SHORT });
+  const msg = fmt.futuresSignalMessage(short, futuresStats([]));
+  for (const re of [
+    /🔴 <b>SHORT — BTC\/USDT<\/b>/,
+    /Zaman dilimi: 15 dakika/,
+    /NET GİRİŞ FİYATI:<\/b> <code>100\.00<\/code>/,
+    /TAKE PROFIT 1:<\/b> <code>98\.00<\/code>  \(kâr %2\.00\)/,
+    /TAKE PROFIT 2:<\/b> <code>96\.00<\/code>/,
+    /TAKE PROFIT 3:<\/b> <code>94\.00<\/code>  \(kâr %6\.00\)/,
+    /STOP LOSS:<\/b> <code>102\.00<\/code>  \(zarar %2\.00\)/,
+    /Risk\/Kazanç:<\/b> TP1 1:1\.00 · TP2 1:2\.00 · TP3 1:3\.00/,
+    /RSI 14:<\/b> 41\.3 → 50'nin altında, satıcılar güçlü/,
+    /EMA 50\/200:<\/b> EMA 50 EMA 200'ün altında → düşüş trendi/,
+    /MACD:<\/b> MACD çizgisi sinyal çizgisinin altında → momentum aşağı/,
+    /Hacim:<\/b> son mum 20 mum ortalamasının 1\.50 katı → hareket hacimle destekleniyor/,
+    /Sinyal zamanı:<\/b>/,
+    /Geçerlilik süresi:<\/b> 4 saat/,
+    /otomatik işlem açılmaz/,
+  ]) {
     assert.match(msg, re);
   }
+  const long = fmt.futuresSignalMessage(newFuturesRecord({ ...baseSignal("LONG"), tf: "1h", validUntil: baseSignal().time + VALIDITY_MS["1h"], analysis: ANALYSIS_LONG }));
+  for (const re of [/🟢 <b>LONG — BTC\/USDT<\/b>/, /Zaman dilimi: 1 saat/, /TAKE PROFIT 1:<\/b> <code>102\.00<\/code>/, /STOP LOSS:<\/b> <code>98\.00<\/code>/, /EMA 200'ün üzerinde → yükseliş/, /momentum yukarı/, /Geçerlilik süresi:<\/b> 24 saat/]) {
+    assert.match(long, re);
+  }
+  // Only Turkish labels besides the requested TAKE PROFIT / STOP LOSS / LONG / SHORT terms.
+  assert.doesNotMatch(msg, /perpetual|Entry|Reason|Valid/i);
+});
+
+test("live futures signal carries an indicator snapshot and passes the completeness check", () => {
+  const s = evaluateFutures("SOL", "15m", SIG_CANDLES, { price: SIG_CANDLES.at(-1).close, time: SIG_NOW - 1000 }, SIG_NOW);
+  assert.equal(s.state, "SIGNAL");
+  for (const k of ["e50", "e200", "rsi", "volume", "avgVol"]) assert.ok(Number.isFinite(s.signal.analysis[k]), k);
+  assert.ok(isCompleteSignal(s.signal));
+  assert.equal(isCompleteSignal({ ...s.signal, tp2: NaN }), false);
+  assert.equal(isCompleteSignal({ ...s.signal, sl: s.signal.dir === "LONG" ? s.signal.entry + 1 : s.signal.entry - 1 }), false);
 });
 
 test("Telegram: futures signals replace spot change alerts and respect /zaman", async () => {
@@ -336,7 +371,7 @@ test("Telegram: futures signals replace spot change alerts and respect /zaman", 
   const rec15 = newFuturesRecord(baseSignal("LONG"));
   const rec1h = newFuturesRecord({ ...baseSignal("SHORT"), id: "ETH-1h-x", symbol: "ETH", tf: "1h" });
   const futures = { events: [{ type: "NEW", rec: rec15 }, { type: "NEW", rec: rec1h }], records: [rec15, rec1h], latest: {}, prices: {} };
-  const now = 1_700_000_000_000;
+  const now = rec15.time + 60_000;
   // Spot baseline + change: not pushed when futures signals are active.
   const spot = (d, t) => ({ "BTC-15m": { direction: d, entry: 1, candleOpenTime: t, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 } });
   await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: spot("BEKLE", 1), futures: { ...futures, events: [] } }, now, tg);
@@ -345,8 +380,8 @@ test("Telegram: futures signals replace spot change alerts and respect /zaman", 
   assert.deepEqual(r.futuresEvents, ["BTC-15m:NEW", "ETH-1h:NEW"]);
   const texts = tg.sent().map((m) => m.body.text);
   assert.equal(texts.length, 2);
-  assert.match(texts[0], /VADELİ SİNYAL — BTC\/USDT · LONG/);
-  assert.match(texts[1], /VADELİ SİNYAL — ETH\/USDT · SHORT/);
+  assert.match(texts[0], /LONG — BTC\/USDT[\s\S]*15 dakika/);
+  assert.match(texts[1], /SHORT — ETH\/USDT[\s\S]*1 saat/);
   assert.ok(!texts.some((t) => /SİNYAL DEĞİŞİMİ/.test(t)));
 
   // Owner limits alerts to 1h → only the 1h event.
@@ -357,7 +392,7 @@ test("Telegram: futures signals replace spot change alerts and respect /zaman", 
   await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [ev, ev2] } }, now, tg2);
   const t2 = tg2.sent().map((m) => m.body.text);
   assert.equal(t2.length, 1);
-  assert.match(t2[0], /Stop Loss oldu/);
+  assert.match(t2[0], /STOP LOSS oldu/);
   assert.match(t2[0], /Sonuç: <b>STOP<\/b> · -1\.00R/);
 });
 
@@ -372,9 +407,58 @@ test("Telegram /performans and /vadeli overview", async () => {
   assert.match(perf, /VADELİ SİNYAL PERFORMANSI/);
   assert.match(perf, /✅ 1 kazanç · ❌ 0 kayıp · başarı %100/);
 
-  const ov = fmt.futuresOverviewMessage({ "BTC-15m": { state: "BEKLE", reasons: ["RSI 72: aşırı alım (≥70)"] }, "ETH-15m": { state: "VERI_YOK", reasons: ["Mum verisi eski"] } }, [open], { XRP: { price: 0.495 } });
+  const latest = { "BTC-1h": { state: "BEKLE", reasons: ["RSI 72: aşırı alım (≥70)"] }, "ETH-1h": { state: "VERI_YOK", reasons: ["Mum verisi eski"] } };
+  const msgs = fmt.futuresOverviewMessages(latest, [open], { XRP: { price: 0.495 } }, Date.now());
+  assert.deepEqual(msgs.map((m) => m.tf), ["15m", "1h"]);
+  const [ov15, ov] = msgs.map((m) => m.text);
+  assert.match(ov15, /Zaman dilimi: 15 dakika/);
+  assert.doesNotMatch(ov15, /XRP\/USDT/); // the 1h signal is not in the 15m message
+  assert.match(ov, /Zaman dilimi: 1 saat/);
   assert.match(ov, /BTC BEKLE<\/b> — RSI 72/);
-  assert.match(ov, /ETH<\/b> VERİ YOK — Mum verisi eski/);
-  assert.match(ov, /XRP SHORT<\/b> \(aktif\) · giriş 0\.5000/);
-  assert.match(ov, /anlık \+0\.50R/);
+  assert.match(ov, /ETH BEKLE<\/b> — veri eksik veya eski \(Mum verisi eski\); sinyal gönderilmedi/);
+  assert.doesNotMatch(ov, /VERİ YOK/);
+  assert.match(ov, /SHORT — XRP\/USDT<\/b> \(aktif, daha önce gönderildi · anlık \+0\.50R\)/);
+  for (const re of [/NET GİRİŞ FİYATI:<\/b> <code>0\.5000/, /TAKE PROFIT 1:<\/b> <code>0\.4900/, /TAKE PROFIT 3:<\/b> <code>0\.4700/, /STOP LOSS:<\/b> <code>0\.5100/, /Risk\/Kazanç/, /Sinyal zamanı/, /Geçerlilik: 24 saat/]) assert.match(ov, re);
+});
+
+test("Telegram: the same signal is never sent twice; stale or incomplete new signals are not sent", async () => {
+  await reset();
+  const rec = newFuturesRecord(baseSignal("LONG"));
+  const futures = { events: [{ type: "NEW", rec }], records: [rec], latest: {}, prices: {} };
+  const tg = fakeTelegram();
+  const r1 = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, rec.time + 30_000, tg);
+  assert.deepEqual(r1.futuresEvents, ["BTC-15m:NEW"]);
+  const r2 = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, rec.time + 60_000, tg);
+  assert.deepEqual(r2.futuresEvents, []);
+  assert.equal(tg.sent().length, 1);
+
+  const late = newFuturesRecord({ ...baseSignal("SHORT"), id: "ETH-15m-late", symbol: "ETH" });
+  const r3 = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [{ type: "NEW", rec: late }] } }, late.time + bot.MAX_NEW_SIGNAL_AGE_MS + 1, tg);
+  assert.deepEqual(r3.futuresEvents, []);
+  assert.match(r3.futuresSkipped[0], /eski/);
+
+  const broken = newFuturesRecord({ ...baseSignal("LONG"), id: "SOL-15m-broken", symbol: "SOL", tp3: null });
+  const r4 = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [{ type: "NEW", rec: broken }] } }, broken.time + 1000, tg);
+  assert.deepEqual(r4.futuresEvents, []);
+  assert.match(r4.futuresSkipped[0], /eksik/);
+  assert.equal(tg.sent().length, 1);
+});
+
+test("Telegram hourly futures summary: 15 dk and 1 saat as separate messages, filtered by /zaman", async () => {
+  await reset();
+  const h = 1_700_000_000_000 - (1_700_000_000_000 % 3600_000);
+  const spotA = (t) => ({ direction: "BEKLE", entry: 1, candleOpenTime: t, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 });
+  const latest = { "BTC-1h": spotA(h), "BTC-15m": spotA(h) };
+  const futures = { events: [], records: [], latest: { "BTC-15m": { state: "BEKLE", reasons: ["x"] } }, prices: {} };
+  const tg = fakeTelegram();
+  await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest, futures }, h + 4000_000, tg);
+  const texts = tg.sent().map((m) => m.body.text);
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /SAATLİK VADELİ SİNYAL ÖZETİ[\s\S]*Zaman dilimi: 15 dakika/);
+  assert.match(texts[1], /SAATLİK VADELİ SİNYAL ÖZETİ[\s\S]*Zaman dilimi: 1 saat/);
+  await bot.handleUpdate({ message: { chat: { id: OWNER, type: "private" }, text: "/zaman 15m" } }, tg);
+  const tg2 = fakeTelegram();
+  await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest: { "BTC-1h": spotA(h + 3600_000) }, futures }, h + 7600_000, tg2);
+  assert.equal(tg2.sent().length, 1);
+  assert.match(tg2.sent()[0].body.text, /15 dakika/);
 });
