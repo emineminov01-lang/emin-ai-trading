@@ -17,7 +17,8 @@ import {
   whaleSignal,
 } from "../../public/js/engine.js";
 import { klines } from "./binance.mts";
-import { balanceMessage } from "./bitvavo-service.mts";
+import { balanceMessage, publicBitvavoStatus } from "./bitvavo-service.mts";
+import { FUTURES_STALE_MS, systemStatusMessage } from "./status-format.mts";
 import { createFuturesApi, futuresPrice, liveFuturesView, readFuturesDoc, statsBundle, type FuturesEvent } from "./futures.mts";
 import { futuresCoinMessage, futuresEventMessage, futuresOverviewMessages, futuresPerformanceMessage, futuresSignalMessage } from "./futures-format.mts";
 import { FUTURES_SYMBOLS, isCompleteSignal } from "../../public/js/futures.js";
@@ -102,13 +103,22 @@ export async function listSubscribers(): Promise<Subscriber[]> {
   return list;
 }
 
-// Optional allow-list: TELEGRAM_ALLOWED_CHAT_IDS="123,-100456". Empty = anyone may use the bot.
-function allowedChats(): Set<string> | null {
+// Who may use the bot: the owner chat (TELEGRAM_CHAT_ID) and the chats listed in
+// TELEGRAM_ALLOWED_CHAT_IDS="123,-100456". Everyone else is refused — commands and notifications.
+function allowedChats(): Set<string> {
   const g = globalThis as any;
   const raw = String(g.Netlify?.env?.get?.("TELEGRAM_ALLOWED_CHAT_IDS") ?? process.env.TELEGRAM_ALLOWED_CHAT_IDS ?? "").trim();
-  if (!raw) return null;
-  return new Set(raw.split(/[\s,;]+/).filter(Boolean));
+  return new Set(raw.split(/[\s,;]+/).filter((x) => /^-?\d+$/.test(x)));
 }
+
+export function isAuthorizedChat(chatId: number) {
+  const owner = ownerChatId();
+  return (owner !== null && chatId === owner) || allowedChats().has(String(chatId));
+}
+
+// Commands older than this are ignored (for example updates Telegram queued while the webhook was unreachable),
+// so a backlog is never answered with outdated data.
+export const MAX_UPDATE_AGE_MS = 10 * 60_000;
 
 // ---------------------------------------------------------------------------
 // Market data for on-demand commands
@@ -216,19 +226,79 @@ const tfsFromArg = (arg: string | undefined) => {
   return tf === "15m" || tf === "1h" ? [tf] : Object.keys(TIMEFRAMES);
 };
 
-async function statusText(sub: Subscriber | null, now = Date.now()) {
-  const [state, tg, fut] = await Promise.all([readJSON<CollectorState>("state", emptyState()), readTgState(), readFuturesDoc()]);
-  const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((now - t) / 60000))} dk önce` : "henüz yok");
-  return [
-    settingsText(sub),
-    "",
-    `🖥 <b>Sistem</b>`,
-    `Son veri taraması: ${ago(state.lastRun)}`,
-    `Son vadeli sinyal taraması: ${ago(fut.lastRun)}${fut.source?.name ? ` · kaynak ${esc(fut.source.name)}` : ""}`,
-    `Son bildirim: ${ago(tg.lastNotifyAt)}`,
-    `Tarama sıklığı: 5 dakika · Analiz: kapanmış 15 dk ve 1 saat mumları`,
-    `Otomatik işlem: <b>KAPALI</b> (yalnızca bildirim)`,
-  ].join("\n");
+// /durum: bot connection, Binance Futures scan, coin states, 15m/1h signals, whale tracking, Bitvavo.
+// Every part is read independently; a failing part is shown as "okunamadı" instead of breaking the reply.
+export async function statusText(sub: Subscriber | null, tg: TelegramClient, now = Date.now()) {
+  const safe = <T,>(p: Promise<T>, fallback: T) => p.catch((e) => (console.error("status part failed:", e?.message ?? e), fallback));
+  const [state, tgState, doc, bot, webhook, whales, bitvavo] = await Promise.all([
+    safe(readJSON<CollectorState>("state", emptyState()), emptyState()),
+    safe(readTgState(), emptyTgState()),
+    safe(readFuturesDoc(), null as any),
+    safe(checkBot(now, tg), { ok: false, username: null, error: "Telegram'a ulaşılamadı", at: now }),
+    safe(tg<any>("getWebhookInfo"), null),
+    safe(recentWhales(1, now), null as Whale[] | null),
+    safe(publicBitvavoStatus(now), null as any),
+  ]);
+  const fdoc = doc ?? { latest: {}, records: [], lastRun: null, source: null };
+  let latest = fdoc.latest ?? {};
+  let source = fdoc.source ?? null;
+  let prices: Record<string, { price: number } | null> = {};
+  const live = !fdoc.lastRun || now - fdoc.lastRun > FUTURES_STALE_MS;
+  if (live) {
+    const v = await safe(liveFuturesView(now), null as any);
+    if (v) {
+      latest = v.latest;
+      prices = v.prices;
+      if (!source?.name) source = v.source;
+    }
+  } else {
+    const api = createFuturesApi();
+    await Promise.all(FUTURES_SYMBOLS.map(async (s) => (prices[s] = await futuresPrice(api, s).catch(() => null))));
+  }
+  const records: any[] = fdoc.records ?? [];
+  const stats = statsBundle(records) as any;
+  const lastHour = whales
+    ? {
+        count: whales.length,
+        buys: whales.filter((w) => w.side === "BUY").length,
+        sells: whales.filter((w) => w.side === "SELL").length,
+        buyUsd: whales.filter((w) => w.side === "BUY").reduce((a, w) => a + w.usd, 0),
+        sellUsd: whales.filter((w) => w.side === "SELL").reduce((a, w) => a + w.usd, 0),
+      }
+    : null;
+  const base = siteUrl();
+  return systemStatusMessage({
+    now,
+    sub,
+    bot,
+    webhook,
+    expectedWebhookUrl: base ? `${base}/api/telegram/webhook` : null,
+    lastNotifyAt: tgState.lastNotifyAt,
+    futures: {
+      lastRun: fdoc.lastRun,
+      source,
+      live: live && Object.keys(latest).length > 0,
+      latest,
+      open: records.filter((r) => r.status === "OPEN"),
+      statsByTf: stats.byTf,
+      prices,
+    },
+    whales: {
+      lastRun: state.lastRun,
+      coverageFrom: state.coverageFrom,
+      lastHour,
+      lastGapAt: state.gaps?.length ? Math.max(...state.gaps.map((g) => g.at)) : null,
+    },
+    bitvavo: bitvavo
+      ? {
+          keyConfigured: !!bitvavo.keyConfigured,
+          secretConfigured: !!bitvavo.secretConfigured,
+          tradingEnabled: !!bitvavo.tradingEnabled,
+          withdrawalsEnabled: !!bitvavo.withdrawalsEnabled,
+          check: bitvavo.check ?? null,
+        }
+      : null,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -247,15 +317,18 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
     for (const t of texts) await reply(t);
   };
 
+  // Queued old updates are dropped silently.
+  if (typeof msg.date === "number" && now - msg.date * 1000 > MAX_UPDATE_AGE_MS) return { ignored: "old" };
+
+  // Unauthorized chats never reach a command. Only a private chat gets a short refusal; groups get nothing.
+  if (!isAuthorizedChat(chatId)) {
+    if (chatType === "private" && parsed) await reply("🔒 Bu bot özel kullanım içindir.");
+    return { ignored: "unauthorized" };
+  }
+
   if (!parsed) {
     // In groups the bot only reacts to commands; in private chats it points to the help.
     if (chatType === "private" && text) await reply("Komutları görmek için /yardim yaz.");
-    return;
-  }
-
-  const allow = allowedChats();
-  if (allow && !allow.has(String(chatId)) && chatId !== ownerChatId()) {
-    await reply("Bu bot özel kullanım içindir.");
     return;
   }
 
@@ -375,7 +448,9 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
       return reply(await balanceMessage(now));
     case "durum":
     case "ayarlar":
-      return reply(await statusText(sub, now));
+    case "status":
+      await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      return reply(await statusText(sub, tg, now));
     default:
       if (chatType === "private") return reply(`Bilinmeyen komut: /${esc(cmd)}\nKomut listesi için /yardim yaz.`);
   }
@@ -468,7 +543,8 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
   let removed = 0;
   let failed = 0;
   if (changes.length || freshWhales.length || summaryDue || futEvents.length) {
-    const subs = await listSubscribers();
+    // Only authorized chats (owner + TELEGRAM_ALLOWED_CHAT_IDS) receive notifications.
+    const subs = (await listSubscribers()).filter((sub) => isAuthorizedChat(sub.chatId));
     const whales1h = out.allWhales1h ?? (await recentWhales(1, now).catch(() => freshWhales));
     const pm = pressureMap(whales1h, out.latest, now);
     const fullChanges: SignalChange[] = changes.map((c) => ({ ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws }));

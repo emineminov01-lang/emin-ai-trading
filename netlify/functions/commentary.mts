@@ -1,6 +1,7 @@
 // GET  /api/commentary — latest cached Turkish AI market commentary.
 // POST /api/commentary — generate commentary for the current 15-minute window (cached; daily cap).
 // The prompt is built only from server-side market data, never from visitor input. Analysis only.
+import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
 import { GoogleGenAI } from "@google/genai";
 import {
@@ -89,7 +90,7 @@ async function buildContext(now: number) {
   return lines.join("\n");
 }
 
-export default async (req: Request) => {
+export default panelOnly(async (req: Request) => {
   const now = Date.now();
   const latest = await readJSON<Commentary | null>("commentary/latest", null, true);
 
@@ -130,6 +131,6 @@ export default async (req: Request) => {
     console.error("commentary failed:", e?.message ?? e);
     return Response.json({ commentary: latest, error: "AI yorumu şu anda oluşturulamadı." }, { status: 502 });
   }
-};
+});
 
 export const config: Config = { path: "/api/commentary" };

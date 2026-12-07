@@ -2,13 +2,14 @@
 // performance (wins, losses, success rate). Read only: no order is ever placed.
 // When the scheduled collector has not run recently (e.g. on a Deploy Preview), the latest state is
 // computed live from Binance Futures without storing anything.
+import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
 import { liveFuturesView, readFuturesDoc, statsBundle, createFuturesApi, futuresPrice } from "../lib/futures.mts";
 import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS } from "../../public/js/futures.js";
 
 const STALE_MS = 12 * 60_000;
 
-export default async (req: Request) => {
+export default panelOnly(async (req: Request) => {
   if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
   const now = Date.now();
   try {
@@ -46,6 +47,6 @@ export default async (req: Request) => {
     console.error("futures endpoint failed:", e?.message ?? e);
     return Response.json({ error: "Vadeli sinyal verisi alınamadı." }, { status: 502 });
   }
-};
+});
 
 export const config: Config = { path: "/api/futures" };

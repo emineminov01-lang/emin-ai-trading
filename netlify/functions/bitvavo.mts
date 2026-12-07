@@ -1,10 +1,11 @@
 // GET  /api/bitvavo/status — Bitvavo read-only connection status for the dashboard (no amounts, no secrets).
 // POST /api/bitvavo/test   — dashboard button: run a fresh balance-read test (20 s global cooldown).
 // Read only: trading and withdrawals are disabled; no order or withdrawal endpoint exists in this code.
+import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
 import { manualBalanceTest, publicBitvavoStatus } from "../lib/bitvavo-service.mts";
 
-export default async (req: Request) => {
+export default panelOnly(async (req: Request) => {
   const { pathname, origin } = new URL(req.url);
   try {
     if (pathname.endsWith("/status")) {
@@ -21,6 +22,6 @@ export default async (req: Request) => {
     console.error("bitvavo endpoint failed:", e?.message ?? e);
     return Response.json({ error: "Bitvavo durumu alınamadı." }, { status: 502 });
   }
-};
+});
 
 export const config: Config = { path: ["/api/bitvavo/status", "/api/bitvavo/test"] };
