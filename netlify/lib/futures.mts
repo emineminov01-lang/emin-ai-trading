@@ -198,12 +198,12 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
 
 // Read-only live view for the dashboard when the scheduled collector has not run recently
 // (for example on a Deploy Preview, where scheduled functions do not run). Nothing is stored.
-export async function liveFuturesView(now = Date.now(), api: FuturesApi = createFuturesApi()) {
+export async function liveFuturesView(now = Date.now(), api: FuturesApi = createFuturesApi(), symbols: string[] = FUTURES_SYMBOLS) {
   const latest: Record<string, any> = {};
   const errors: string[] = [];
   const prices: Record<string, any> = {};
   await Promise.all(
-    FUTURES_SYMBOLS.map(async (s) => {
+    symbols.map(async (s) => {
       prices[s] = await futuresPrice(api, s).catch((e) => {
         errors.push(`fiyat ${s}: ${e?.message ?? e}`);
         return null;
@@ -212,7 +212,7 @@ export async function liveFuturesView(now = Date.now(), api: FuturesApi = create
   );
   await Promise.all(
     Object.keys(TIMEFRAMES).flatMap((tf) =>
-      FUTURES_SYMBOLS.map(async (symbol) => {
+      symbols.map(async (symbol) => {
         const key = `${symbol}-${tf}`;
         try {
           latest[key] = evaluateFutures(symbol, tf, closedOnly(await futuresKlines(api, symbol, tf), now), prices[symbol], now);

@@ -16,11 +16,11 @@ import {
   whalePressure,
   whaleSignal,
 } from "../../public/js/engine.js";
-import { klines, tickers24h } from "./binance.mts";
+import { klines } from "./binance.mts";
 import { balanceMessage } from "./bitvavo-service.mts";
 import { createFuturesApi, futuresPrice, liveFuturesView, readFuturesDoc, statsBundle, type FuturesEvent } from "./futures.mts";
-import { futuresEventMessage, futuresOverviewMessage, futuresPerformanceMessage, futuresSignalMessage } from "./futures-format.mts";
-import { FUTURES_SYMBOLS } from "../../public/js/futures.js";
+import { futuresCoinMessage, futuresEventMessage, futuresOverviewMessages, futuresPerformanceMessage, futuresSignalMessage } from "./futures-format.mts";
+import { FUTURES_SYMBOLS, isCompleteSignal } from "../../public/js/futures.js";
 import { emptySignals, emptyState, readJSON, recentWhales, store, writeJSON, type CollectorState, type SignalsDoc, type Whale } from "./store.mts";
 import { botToken, createTelegram, isGoneError, ownerChatId, sendMessage, webhookSecret, type TelegramClient } from "./telegram.mts";
 import {
@@ -29,14 +29,13 @@ import {
   DISCLAIMER,
   HELP,
   TF_LABEL,
-  dateTR,
   defaultSubscriber,
   esc,
   parseCommand,
   parseTf,
   parseUsd,
+  pressureLine,
   settingsText,
-  signalBlock,
   signalChangeMessage,
   signalsOverview,
   whaleAlertMessage,
@@ -54,15 +53,22 @@ const CHAT_PREFIX = "telegram/chats/";
 const BOT_CHECK_TTL_MS = 10 * 60 * 1000;
 export const PANEL_SEND_COOLDOWN_MS = 2 * 60 * 1000;
 
+// A new futures signal is only announced while it is fresh: if the notification is delayed past
+// this (for example the collector or Telegram failed), it is not sent late with an outdated entry.
+export const MAX_NEW_SIGNAL_AGE_MS = 10 * 60_000;
+const MAX_SENT_KEYS = 1000;
+
 type TelegramState = {
   lastDir: Record<string, string>;
   lastCandle: Record<string, number>;
   webhook: { url: string; tag: string; at: number } | null;
   lastNotifyAt: number | null;
   lastSummaryCandle: number | null;
+  // "<signal id>:<event>" of every futures notification already sent, so nothing goes out twice.
+  sentFutures: string[];
 };
 
-const emptyTgState = (): TelegramState => ({ lastDir: {}, lastCandle: {}, webhook: null, lastNotifyAt: null, lastSummaryCandle: null });
+const emptyTgState = (): TelegramState => ({ lastDir: {}, lastCandle: {}, webhook: null, lastNotifyAt: null, lastSummaryCandle: null, sentFutures: [] });
 
 export async function readTgState() {
   return { ...emptyTgState(), ...(await readJSON<TelegramState>("telegram/state", emptyTgState(), true)) };
@@ -152,27 +158,29 @@ async function signalsCommand(tfs: string[], now = Date.now()) {
   );
 }
 
+// One coin, both timeframes: Binance Futures signal (or BEKLE with its reason) plus whale pressure.
 async function coinCommand(symbol: string, now = Date.now()) {
-  const tfs = Object.keys(TIMEFRAMES);
-  const [analyses, whales, tickers] = await Promise.all([
-    liveAnalyses(tfs, [symbol], now),
+  const [doc, whales, signals] = await Promise.all([
+    readFuturesDoc(),
     recentWhales(1, now).catch(() => []),
-    tickers24h([symbol]).catch(() => []),
+    readJSON<SignalsDoc>("signals", emptySignals()).catch(() => emptySignals()),
   ]);
+  let latest = doc.latest;
+  let price: { price: number; time: number } | null = null;
+  const api = createFuturesApi();
+  if (doc.lastRun && now - doc.lastRun < 12 * 60_000) {
+    price = await futuresPrice(api, symbol).catch(() => null);
+  } else {
+    const live = await liveFuturesView(now, api, [symbol]);
+    latest = live.latest;
+    price = live.prices[symbol] ?? null;
+  }
+  const analyses: Record<string, any> = {};
+  for (const tf of Object.keys(TIMEFRAMES)) analyses[`${symbol}-${tf}`] = signals.latest?.[`${symbol}-${tf}`] ?? null;
   const pm = pressureMap(whales, analyses, now, [symbol]);
-  const t = tickers.find((x) => x.symbol === `${symbol}USDT`);
-  const out = [`🔎 <b>${symbol}/USDT ANALİZ</b>`, `<i>${dateTR(now)} (TSİ)</i>`];
-  if (t) {
-    const chg = Number(t.priceChangePercent);
-    out.push(`Anlık fiyat: <b>${Number(t.lastPrice).toLocaleString("en-US", { maximumFractionDigits: 6 })}</b> · 24s ${chg >= 0 ? "▲" : "▼"} %${chg.toFixed(2)}`);
-  }
-  for (const tf of tfs) {
-    const a = analyses[`${symbol}-${tf}`];
-    out.push("");
-    out.push(a ? signalBlock(symbol, tf, a, pm[symbol][tf].p, pm[symbol][tf].ws) : `⚠️ ${TF_LABEL[tf]}: veri alınamadı`);
-  }
-  out.push("", DISCLAIMER);
-  return out.join("\n");
+  const extra: Record<string, string[]> = {};
+  for (const tf of Object.keys(TIMEFRAMES)) extra[tf] = [pressureLine(pm[symbol][tf].p, pm[symbol][tf].ws, tf)];
+  return futuresCoinMessage(symbol, latest, doc.records, price, extra, now);
 }
 
 async function whaleCommand(now = Date.now()) {
@@ -190,26 +198,33 @@ async function whaleCommand(now = Date.now()) {
 }
 
 // Futures overview: stored state from the collector, or a live read-only evaluation when it is stale.
-async function futuresCommand(now = Date.now(), title = "VADELİ SİNYALLER") {
+// Returns one message per timeframe — 15 dk and 1 saat are never mixed in the same message.
+async function futuresCommand(now = Date.now(), title = "VADELİ SİNYALLER", tfs: string[] = Object.keys(TIMEFRAMES)) {
   const doc = await readFuturesDoc();
   if (doc.lastRun && now - doc.lastRun < 12 * 60_000) {
     const api = createFuturesApi();
     const prices: Record<string, any> = {};
     await Promise.all(FUTURES_SYMBOLS.map(async (s) => (prices[s] = await futuresPrice(api, s).catch(() => null))));
-    return futuresOverviewMessage(doc.latest, doc.records, prices, now, title);
+    return futuresOverviewMessages(doc.latest, doc.records, prices, now, title, tfs).map((m) => m.text);
   }
   const live = await liveFuturesView(now);
-  return futuresOverviewMessage(live.latest, doc.records, live.prices, now, `${title} (CANLI)`);
+  return futuresOverviewMessages(live.latest, doc.records, live.prices, now, `${title} (CANLI)`, tfs).map((m) => m.text);
 }
 
+const tfsFromArg = (arg: string | undefined) => {
+  const tf = parseTf(arg);
+  return tf === "15m" || tf === "1h" ? [tf] : Object.keys(TIMEFRAMES);
+};
+
 async function statusText(sub: Subscriber | null, now = Date.now()) {
-  const [state, tg] = await Promise.all([readJSON<CollectorState>("state", emptyState()), readTgState()]);
+  const [state, tg, fut] = await Promise.all([readJSON<CollectorState>("state", emptyState()), readTgState(), readFuturesDoc()]);
   const ago = (t: number | null) => (t ? `${Math.max(0, Math.round((now - t) / 60000))} dk önce` : "henüz yok");
   return [
     settingsText(sub),
     "",
     `🖥 <b>Sistem</b>`,
     `Son veri taraması: ${ago(state.lastRun)}`,
+    `Son vadeli sinyal taraması: ${ago(fut.lastRun)}${fut.source?.name ? ` · kaynak ${esc(fut.source.name)}` : ""}`,
     `Son bildirim: ${ago(tg.lastNotifyAt)}`,
     `Tarama sıklığı: 5 dakika · Analiz: kapanmış 15 dk ve 1 saat mumları`,
     `Otomatik işlem: <b>KAPALI</b> (yalnızca bildirim)`,
@@ -228,6 +243,9 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
   const text: string | undefined = msg.text;
   const parsed = parseCommand(text);
   const reply = (t: string) => sendMessage(tg, chatId, t);
+  const replyAll = async (texts: string[]) => {
+    for (const t of texts) await reply(t);
+  };
 
   if (!parsed) {
     // In groups the bot only reacts to commands; in private chats it points to the help.
@@ -270,18 +288,25 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
     case "help":
     case "komutlar":
       return reply(HELP);
+    // Signal commands show the Binance Futures signals, one message per timeframe.
     case "sinyal":
-    case "sinyaller": {
-      const tf = parseTf(args[0]);
-      const tfs = tf === "15m" || tf === "1h" ? [tf] : Object.keys(TIMEFRAMES);
+    case "sinyaller":
+    case "vadeli":
+    case "futures":
       await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-      return reply(await signalsCommand(tfs, now));
-    }
+      return replyAll(await futuresCommand(now, "VADELİ SİNYALLER", tfsFromArg(args[0])));
     case "sinyal15":
-      return reply(await signalsCommand(["15m"], now));
+    case "vadeli15":
+      return replyAll(await futuresCommand(now, "VADELİ SİNYALLER", ["15m"]));
     case "sinyal1h":
     case "sinyal1s":
-      return reply(await signalsCommand(["1h"], now));
+    case "vadeli1h":
+      return replyAll(await futuresCommand(now, "VADELİ SİNYALLER", ["1h"]));
+    // The former spot overview (indicators on spot candles), kept as a separate command.
+    case "spot": {
+      await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      return reply(await signalsCommand(tfsFromArg(args[0]), now));
+    }
     case "btc":
     case "eth":
     case "xrp":
@@ -337,11 +362,6 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
         await saveSubscriber(s);
         return `✅ Kişisel balina alt sınırı ayarlandı.\n\n${settingsText(s)}`;
       });
-    }
-    case "vadeli":
-    case "futures": {
-      await tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-      return reply(await futuresCommand(now));
     }
     case "performans": {
       const doc = await readFuturesDoc();
@@ -418,7 +438,25 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
 
   const spotChanges = detectSignalChanges(state, out.updated, out.latest);
   const changes = out.futures ? [] : spotChanges;
-  const futEvents = out.futures?.events ?? [];
+  // Futures notifications: each signal event at most once, new signals only while fresh and complete.
+  const sentSet = new Set(state.sentFutures ?? []);
+  const futEvents: FuturesEvent[] = [];
+  const futSkipped: string[] = [];
+  for (const ev of out.futures?.events ?? []) {
+    const key = `${ev.rec?.id}:${ev.type}`;
+    if (sentSet.has(key)) {
+      futSkipped.push(`${key}:tekrar`);
+      continue;
+    }
+    if (ev.type === "NEW" && (!isCompleteSignal(ev.rec) || now - ev.rec.time > MAX_NEW_SIGNAL_AGE_MS || ev.rec.time - now > 60_000)) {
+      futSkipped.push(`${key}:${isCompleteSignal(ev.rec) ? "eski" : "eksik"}`);
+      sentSet.add(key); // never sent later either
+      continue;
+    }
+    sentSet.add(key);
+    futEvents.push(ev);
+  }
+  state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
   const futStats = out.futures ? statsBundle(out.futures.records) : null;
   const freshWhales = out.newWhales.filter((w) => w.t >= now - WHALE_ALERT_MAX_AGE_MS);
   // Hourly summary: once per newly closed 1h candle.
@@ -435,11 +473,13 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     const pm = pressureMap(whales1h, out.latest, now);
     const fullChanges: SignalChange[] = changes.map((c) => ({ ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws }));
 
-    const summaryMsg = !summaryDue
+    // Futures summary: one message per timeframe, each subscriber gets only their timeframes.
+    const futSummary = summaryDue && out.futures
+      ? futuresOverviewMessages(out.futures.latest, out.futures.records, out.futures.prices, now, "SAATLİK VADELİ SİNYAL ÖZETİ")
+      : [];
+    const summaryMsg = !summaryDue || out.futures
       ? null
-      : out.futures
-        ? futuresOverviewMessage(out.futures.latest, out.futures.records, out.futures.prices, now, "SAATLİK VADELİ SİNYAL ÖZETİ")
-        : signalsOverview(
+      : signalsOverview(
           Object.keys(TIMEFRAMES).map((tf) => ({
             tf,
             rows: SYMBOLS.map((s) => ({ symbol: s, a: out.latest[`${s}-${tf}`] ?? null, ws: pm[s]?.[tf]?.ws ?? null })),
@@ -451,6 +491,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     await forEachLimited(subs, 8, async (sub) => {
       const messages: string[] = [];
       if (summaryMsg && sub.summary !== false) messages.push(summaryMsg);
+      if (sub.summary !== false) for (const m of futSummary) if (sub.tfs.includes(m.tf)) messages.push(m.text);
       if (sub.signals) {
         const mine = fullChanges.filter((c) => sub.tfs.includes(c.tf));
         if (mine.length) messages.push(signalChangeMessage(mine));
@@ -485,6 +526,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
   return {
     signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
     futuresEvents: futEvents.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`),
+    futuresSkipped: futSkipped,
     whaleAlerts: freshWhales.length,
     summary: summaryDue,
     sent,
@@ -566,9 +608,9 @@ export async function sendPanelSignals(now = Date.now(), tgOverride?: TelegramCl
   const bot = await checkBot(now, tg);
   if (!bot.ok) return { ok: false, status: 502, error: `Telegram bot bağlantısı başarısız: ${bot.error}.` };
   await writeJSON("telegram/panel-send", now);
-  const text = await futuresCommand(now, "PANEL — VADELİ SİNYALLER");
+  const texts = await futuresCommand(now, "PANEL — VADELİ SİNYALLER");
   try {
-    await sendMessage(tg, chatId, text);
+    for (const text of texts) await sendMessage(tg, chatId, text);
   } catch (e: any) {
     console.error("panel send failed:", e?.message ?? e);
     const hint = e?.status === 400 || e?.status === 403 ? " Sohbet bulunamadı veya bot engellenmiş: botla sohbeti /start ile başlatın ve TELEGRAM_CHAT_ID değerini kontrol edin." : "";
