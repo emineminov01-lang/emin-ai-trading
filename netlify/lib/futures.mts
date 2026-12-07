@@ -98,7 +98,7 @@ export async function futuresPrice(api: FuturesApi, symbol: string) {
 // Collector step
 // ---------------------------------------------------------------------------
 
-export type FuturesEvent = { type: string; rec: any; time?: number };
+export type FuturesEvent = { type: string; rec: any; time?: number; stop?: number };
 
 async function track(api: FuturesApi, rec: any, now: number): Promise<FuturesEvent[]> {
   const events: FuturesEvent[] = [];

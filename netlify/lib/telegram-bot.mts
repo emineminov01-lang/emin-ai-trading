@@ -14,6 +14,7 @@ import {
   analyzeCandles,
   closedOnly,
   whalePressure,
+  whaleKey,
   whaleSignal,
 } from "../../public/js/engine.js";
 import { klines } from "./binance.mts";
@@ -22,6 +23,17 @@ import { FUTURES_STALE_MS, systemStatusMessage } from "./status-format.mts";
 import { createFuturesApi, futuresPrice, liveFuturesView, readFuturesDoc, statsBundle, type FuturesEvent } from "./futures.mts";
 import { futuresCoinMessage, futuresEventMessage, futuresOverviewMessages, futuresPerformanceMessage, futuresSignalMessage } from "./futures-format.mts";
 import { FUTURES_SYMBOLS, isCompleteSignal } from "../../public/js/futures.js";
+import {
+  WHALE_ALERT_MAX_AGE_MS,
+  applyCooldown,
+  buildWhaleEvents,
+  pruneCooldowns,
+  referencePrices,
+  screenWhales,
+  whaleCooldownMs,
+  whaleEventMessage,
+  type CooldownMap,
+} from "./whale-alerts.mts";
 import { emptySignals, emptyState, readJSON, recentWhales, store, writeJSON, type CollectorState, type SignalsDoc, type Whale } from "./store.mts";
 import { botToken, createTelegram, isGoneError, ownerChatId, sendMessage, webhookSecret, type TelegramClient } from "./telegram.mts";
 import {
@@ -39,7 +51,6 @@ import {
   settingsText,
   signalChangeMessage,
   signalsOverview,
-  whaleAlertMessage,
   whaleSummaryMessage,
   whaleThreshold,
   type CoinPressure,
@@ -48,7 +59,6 @@ import {
 } from "./telegram-format.mts";
 
 export const MAX_SUBSCRIBERS = 500;
-const WHALE_ALERT_MAX_AGE_MS = 20 * 60 * 1000; // never push whale orders older than this
 const WEBHOOK_RECHECK_MS = 6 * 3600_000;
 const CHAT_PREFIX = "telegram/chats/";
 const BOT_CHECK_TTL_MS = 10 * 60 * 1000;
@@ -67,9 +77,23 @@ type TelegramState = {
   lastSummaryCandle: number | null;
   // "<signal id>:<event>" of every futures notification already sent, so nothing goes out twice.
   sentFutures: string[];
+  // Whale anti-spam: every whale order already processed (never announced twice) and, per
+  // "<chatId>:<coin>", when that coin was last announced to that chat (cooldown, default 60 min).
+  sentWhales: string[];
+  whaleCooldown: CooldownMap;
 };
 
-const emptyTgState = (): TelegramState => ({ lastDir: {}, lastCandle: {}, webhook: null, lastNotifyAt: null, lastSummaryCandle: null, sentFutures: [] });
+const emptyTgState = (): TelegramState => ({
+  lastDir: {},
+  lastCandle: {},
+  webhook: null,
+  lastNotifyAt: null,
+  lastSummaryCandle: null,
+  sentFutures: [],
+  sentWhales: [],
+  whaleCooldown: {},
+});
+const MAX_SENT_WHALES = 3000;
 
 export async function readTgState() {
   return { ...emptyTgState(), ...(await readJSON<TelegramState>("telegram/state", emptyTgState(), true)) };
@@ -425,7 +449,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
         return needSub(async (s) => {
           s.minWhaleUsd = null;
           await saveSubscriber(s);
-          return `✅ Balina eşikleri varsayılana döndü.\n\n${settingsText(s)}`;
+          return `✅ Balina eşikleri varsayılana döndü.\n\n${settingsText(s, whaleCooldownMs() / 60_000)}`;
         });
       }
       const usd = parseUsd(args[0]);
@@ -433,7 +457,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
       return needSub(async (s) => {
         s.minWhaleUsd = Math.min(usd, 1e9);
         await saveSubscriber(s);
-        return `✅ Kişisel balina alt sınırı ayarlandı.\n\n${settingsText(s)}`;
+        return `✅ Kişisel balina alt sınırı ayarlandı.\n\n${settingsText(s, whaleCooldownMs() / 60_000)}`;
       });
     }
     case "performans": {
@@ -533,7 +557,16 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
   }
   state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
   const futStats = out.futures ? statsBundle(out.futures.records) : null;
-  const freshWhales = out.newWhales.filter((w) => w.t >= now - WHALE_ALERT_MAX_AGE_MS);
+  // Whales: only new, important and verified orders; each order is processed once, ever.
+  const sentWhales = new Set(state.sentWhales ?? []);
+  const screened = screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now);
+  const freshWhales = screened.verified;
+  for (const w of out.newWhales) sentWhales.add(whaleKey(w));
+  state.sentWhales = [...sentWhales].slice(-MAX_SENT_WHALES);
+  const cooldownMs = whaleCooldownMs();
+  const cooldowns: CooldownMap = (state.whaleCooldown = state.whaleCooldown ?? {});
+  let whaleSuppressed = 0;
+  let whaleMessages = 0;
   // Hourly summary: once per newly closed 1h candle.
   const hourCandle = Math.max(0, ...out.updated.filter((k) => k.endsWith("-1h")).map((k) => out.latest[k]?.candleOpenTime ?? 0));
   const summaryDue = hourCandle > 0 && hourCandle > (state.lastSummaryCandle ?? 0);
@@ -579,7 +612,13 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
       }
       if (sub.whales) {
         const mine = freshWhales.filter((w) => w.usd >= whaleThreshold(w.s, sub.minWhaleUsd));
-        if (mine.length) messages.push(whaleAlertMessage(mine, pm));
+        // Same coin at most once per cooldown window for this chat; big buys and sells shown apart.
+        const cd = applyCooldown(mine, sub.chatId, cooldowns, now, cooldownMs);
+        whaleSuppressed += cd.suppressed;
+        if (cd.send.length) {
+          messages.push(whaleEventMessage(buildWhaleEvents(cd.send), pm, cooldownMs, cd.carried, sub.minWhaleUsd));
+          whaleMessages++;
+        }
       }
       for (const m of messages) {
         try {
@@ -598,12 +637,16 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     });
     if (sent) state.lastNotifyAt = now;
   }
+  pruneCooldowns(cooldowns, now, cooldownMs);
   await writeJSON("telegram/state", state);
   return {
     signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
     futuresEvents: futEvents.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`),
     futuresSkipped: futSkipped,
     whaleAlerts: freshWhales.length,
+    whaleMessages,
+    whaleSuppressed,
+    whaleRejected: screened.rejected.map((r) => `${r.key}:${r.reason}`).slice(0, 20),
     summary: summaryDue,
     sent,
     removed,

@@ -127,7 +127,7 @@ export function tradeLevels(direction, entry, atr, swingLow, swingHigh) {
   const raw = direction === "LONG" ? entry - (swingLow - STOP.bufferAtr * atr) : swingHigh + STOP.bufferAtr * atr - entry;
   const risk = Math.min(Math.max(raw, STOP.minAtr * atr), STOP.maxAtr * atr);
   const s = direction === "LONG" ? 1 : -1;
-  return { sl: entry - s * risk, tp1: entry + s * risk, tp2: entry + s * 2 * risk, risk };
+  return { sl: entry - s * risk, tp1: entry + s * risk, tp2: entry + s * 2 * risk, tp3: entry + s * 3 * risk, risk };
 }
 
 export function analyzeCandles(closed) {
@@ -292,6 +292,7 @@ export function newSignalRecord(symbol, tf, a) {
     sl: a.levels.sl,
     tp1: a.levels.tp1,
     tp2: a.levels.tp2,
+    tp3: a.levels.tp3,
     risk: a.levels.risk,
     atr: a.atr,
     rsi: a.rsi,
