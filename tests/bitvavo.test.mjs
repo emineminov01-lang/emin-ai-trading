@@ -22,6 +22,8 @@ before(async () => {
     JSON.stringify({ edgeURL: url, uncachedEdgeURL: url, siteID: "test-site", token: "local" }),
   ).toString("base64");
   process.env.TELEGRAM_CHAT_ID = String(OWNER);
+  // Extra chats the tests talk to; every other chat is unauthorized.
+  process.env.TELEGRAM_ALLOWED_CHAT_IDS = "777,5,42,555";
   process.env.TELEGRAM_BOT_TOKEN = "123456789:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz";
   process.env.BITVAVO_API_KEY = KEY;
   process.env.BITVAVO_API_SECRET = SECRET;

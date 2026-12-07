@@ -32,6 +32,11 @@ before(async () => {
     JSON.stringify({ edgeURL: url, uncachedEdgeURL: url, siteID: "test-site", token: "local" }),
   ).toString("base64");
   process.env.TELEGRAM_CHAT_ID = String(OWNER);
+  // Extra chats the tests talk to; every other chat is unauthorized.
+  process.env.TELEGRAM_ALLOWED_CHAT_IDS = "777,5,42,555";
+  // /durum reads the Bitvavo status: keep the tests offline.
+  delete process.env.BITVAVO_API_KEY;
+  delete process.env.BITVAVO_API_SECRET;
   process.env.TELEGRAM_BOT_TOKEN = "123456789:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz";
   fut = await import("../netlify/lib/futures.mts");
   bot = await import("../netlify/lib/telegram-bot.mts");

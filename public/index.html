@@ -112,6 +112,34 @@ footer{text-align:center;color:#718879;padding:20px}
 
 @media(max-width:450px){.coins{grid-template-columns:1fr}}
 
+/* Sign-in gate: the dashboard stays hidden until the panel session is confirmed. */
+
+body:not(.authed) main,body:not(.authed) footer{display:none}
+
+header{position:relative}
+
+.auth{padding:16px;max-width:440px;margin:24px auto}
+
+.auth-card{background:#111c16;border:1px solid #244832;border-radius:12px;padding:20px}
+
+.auth-form{display:grid;gap:12px}
+
+.auth-form label{display:grid;gap:6px;font-size:13px;color:#9bb5a3}
+
+.auth-form input{padding:12px;background:#0c1510;color:#e8f5ed;border:1px solid #2c5a3d;border-radius:7px;font-size:15px}
+
+.auth-form input:focus{outline:2px solid #39e879;outline-offset:1px}
+
+.auth-msg{min-height:1.2em;font-size:13px}
+
+.auth a{color:#39e879}
+
+.auth-user{position:absolute;top:18px;right:22px;display:flex;gap:8px;align-items:center}
+
+.auth-user button{padding:6px 12px;font-size:13px}
+
+@media(max-width:600px){.auth-user{position:static;margin-top:10px}}
+
 </style>
 
 </head>
@@ -399,6 +427,11 @@ fmtPrice, fmtUsd
 } from "./js/engine.js";
 
 import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL } from "./js/futures.js";
+
+import { ensureSignedIn } from "./js/auth.js";
+
+// Nothing below runs (no data is requested) until a panel user is signed in.
+await ensureSignedIn();
 
 const symbols=SYMBOLS;
 

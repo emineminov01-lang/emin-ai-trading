@@ -1,9 +1,10 @@
 // GET /api/signals — signal history (closed candles) and performance statistics.
+import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
 import { SYMBOLS, TIMEFRAMES, performanceStats } from "../../public/js/engine.js";
 import { emptySignals, emptyState, readJSON, type CollectorState, type SignalsDoc } from "../lib/store.mts";
 
-export default async (req: Request) => {
+export default panelOnly(async (req: Request) => {
   if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
   const [doc, state] = await Promise.all([
     readJSON<SignalsDoc>("signals", emptySignals()),
@@ -27,6 +28,6 @@ export default async (req: Request) => {
     },
     { headers: { "Netlify-CDN-Cache-Control": "public, max-age=60, stale-while-revalidate=60", "Cache-Control": "no-cache" } },
   );
-};
+});
 
 export const config: Config = { path: "/api/signals" };

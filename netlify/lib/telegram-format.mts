@@ -237,7 +237,7 @@ export const HELP = [
   `/balina_ac, /balina_kapat — balina bildirimleri`,
   `/ozet_ac, /ozet_kapat — saatlik vadeli sinyal özeti`,
   `/esik 1m — kişisel balina alt sınırı (/esik varsayilan ile sıfırla)`,
-  `/durum — ayarların ve sistem durumu`,
+  `/durum — sistem durumu: bot, Binance Futures taraması, coinler, 15 dk / 1 saat sinyaller, balina takibi, Bitvavo`,
   ``,
   DISCLAIMER,
 ].join("\n");
@@ -272,7 +272,7 @@ export const BOT_COMMANDS = [
   { command: "start", description: "Bildirimlere abone ol" },
   { command: "zaman", description: "Bildirim zaman dilimi (15m/1h/hepsi)" },
   { command: "esik", description: "Kişisel balina alt sınırı" },
-  { command: "durum", description: "Ayarlar ve sistem durumu" },
+  { command: "durum", description: "Sistem durumu (bot, tarama, sinyaller, balina, Bitvavo)" },
   { command: "stop", description: "Aboneliği bitir" },
   { command: "yardim", description: "Komut listesi" },
 ];
