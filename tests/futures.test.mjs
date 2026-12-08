@@ -571,3 +571,195 @@ test("collector: an open signal whose tracking failed is not closed by an opposi
   assert.equal(r2.doc.records.find((r) => r.id === "SOL-15m-old").status, "REVERSED");
   assert.ok(Array.isArray(r2.doc.ledger));
 });
+
+// ---------------------------------------------------------------------------
+// Collector end to end: tracking through runFutures, Binance failures and retries, duplicates
+// ---------------------------------------------------------------------------
+
+// 1-minute futures candles from `first` (openTime), shaped by `shape(i)` → { high, low, close }.
+function minuteFeed(first, n, shape) {
+  return Array.from({ length: n }, (_, i) => {
+    const ot = first + i * 60_000;
+    const { high, low, close } = shape(i);
+    return [ot, String(close), String(high), String(low), String(close), "10", ot + 59_999, "1000", 10, "5", "500", "0"];
+  });
+}
+
+// Wraps fakeBinance: serves 1m candles from `feeds[symbol]` (raw rows), honouring startTime/limit,
+// and lets a test fail chosen requests with `fail(url)` → HTTP 500 on every host.
+function scriptedBinance({ now, feeds = {}, fail = () => false, priceAge }) {
+  const base = fakeBinance({ now, priceAge });
+  const calls = [];
+  const f = async (url) => {
+    url = String(url);
+    calls.push(url);
+    if (fail(new URL(url))) return new Response("err", { status: 500 });
+    const u = new URL(url);
+    if (u.pathname === "/fapi/v1/klines" && u.searchParams.get("interval") === "1m") {
+      if (url.startsWith("https://fapi.binance.com")) return new Response("restricted", { status: 451 });
+      const sym = u.searchParams.get("symbol").replace("USDT", "");
+      const start = Number(u.searchParams.get("startTime") ?? 0);
+      const limit = Number(u.searchParams.get("limit") ?? 500);
+      return Response.json((feeds[sym] ?? []).filter((r) => r[0] >= start).slice(0, limit));
+    }
+    return base(url);
+  };
+  f.calls = calls;
+  return f;
+}
+
+const minuteOf = (t) => Math.ceil(t / 60_000) * 60_000;
+
+test("collector tracking: TP1 → TP2 → stop at TP1 over several 1000-candle pages, each event once", async () => {
+  await reset();
+  // 1h LONG (24 h validity) so tracking spans more than one page of 1000 one-minute candles.
+  const t0 = 1_800_000_000_000;
+  const rec = newFuturesRecord({ ...baseSignal("LONG"), id: "ETH-1h-pages", symbol: "ETH", tf: "1h", time: t0 + 30_000, validUntil: t0 + 30_000 + VALIDITY_MS["1h"] });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [rec], trackingSince: 1 });
+  const first = minuteOf(rec.time);
+  // TP1 at minute 10, TP2 at minute 1200 (page 2), back to TP1 at minute 1300.
+  const feed = minuteFeed(first, 1400, (i) =>
+    i === 10 ? { high: 102.1, low: 100.5, close: 102 } : i === 1200 ? { high: 104.1, low: 102.5, close: 104 } : i === 1300 ? { high: 103, low: 101.9, close: 102 } : i < 1200 ? { high: 101.5, low: 100.5, close: 101 } : { high: 103.5, low: 102.5, close: 103 },
+  );
+  const now = first + 1400 * 60_000 + 1000;
+  const r1 = await fut.runFutures(now, fut.createFuturesApi(scriptedBinance({ now, feeds: { ETH: feed } })));
+  assert.deepEqual(r1.events.map((e) => e.type), ["TP1", "TP2", "PS_TP2"]);
+  const done = r1.doc.records.find((r) => r.id === "ETH-1h-pages");
+  assert.deepEqual([done.status, done.exit, done.r, done.hits], ["PS_TP2", 102, 1.3333, [true, true, false]]);
+  assert.deepEqual([done.entry, done.sl, done.tp1, done.tp2, done.tp3], [100, 98, 102, 104, 106], "levels are kept on the closed record");
+  // Running again produces nothing new: the record is closed and every candle was already seen.
+  const r2 = await fut.runFutures(now + 60_000, fut.createFuturesApi(scriptedBinance({ now: now + 60_000, feeds: { ETH: feed } })));
+  assert.deepEqual(r2.events, []);
+  const st = fut.statsBundle(r2.doc.records, r2.doc.ledger);
+  assert.deepEqual([st.byTf["1h"].closed, st.byTf["1h"].wins, st.byTf["1h"].tp2, st.byTf["15m"].closed], [1, 1, 1, 0]);
+});
+
+test("collector tracking: a later page failing keeps the TP1 already found and retries from there", async () => {
+  await reset();
+  const t0 = 1_800_000_000_000;
+  const rec = newFuturesRecord({ ...baseSignal("LONG"), id: "BTC-1h-partial", tf: "1h", time: t0 + 30_000, validUntil: t0 + 30_000 + VALIDITY_MS["1h"] });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [rec], trackingSince: 1 });
+  const first = minuteOf(rec.time);
+  const feed = minuteFeed(first, 1200, (i) => (i === 10 ? { high: 102.1, low: 100.5, close: 102 } : i === 1100 ? { high: 101, low: 99.9, close: 100 } : { high: 101.5, low: 100.5, close: 101 }));
+  const now = first + 1200 * 60_000 + 1000;
+  const page2 = (u) => u.searchParams.get("interval") === "1m" && Number(u.searchParams.get("startTime")) > first;
+  const r1 = await fut.runFutures(now, fut.createFuturesApi(scriptedBinance({ now, feeds: { BTC: feed }, fail: page2 })));
+  assert.deepEqual(r1.events.map((e) => e.type), ["TP1"], "the TP1 event found before the failure is not lost");
+  assert.ok(r1.errors.some((e) => /takip BTC-1h/.test(e)));
+  assert.equal(r1.doc.source.ok, false);
+  const open = r1.doc.records[0];
+  assert.deepEqual([open.status, open.hits, open.stop], ["OPEN", [true, false, false], 100]);
+  // Binance recovers: tracking continues after the last processed minute and finds the breakeven stop.
+  const r2 = await fut.runFutures(now + 60_000, fut.createFuturesApi(scriptedBinance({ now: now + 60_000, feeds: { BTC: feed } })));
+  assert.deepEqual(r2.events.map((e) => e.type), ["BE_TP1"]);
+  assert.deepEqual([r2.doc.records[0].status, r2.doc.records[0].r], ["BE_TP1", 0.3333]);
+});
+
+test("collector retry: Binance down → nothing recorded; the signal is recorded once when it recovers", async () => {
+  await reset();
+  // Run 1: every host fails for everything (outage).
+  const r1 = await fut.runFutures(SIG_NOW, fut.createFuturesApi(scriptedBinance({ now: SIG_NOW, fail: () => true })));
+  assert.equal(r1.doc.records.length, 0);
+  assert.equal(r1.doc.source.ok, false);
+  assert.equal(r1.doc.latest["SOL-15m"].state, "VERI_YOK");
+  assert.equal(r1.doc.lastCandle["SOL-15m"], undefined, "a failed candle is not marked as processed");
+  // Run 2 (5 minutes later): only the SOL price fails → still no signal, retried next run.
+  const t2 = SIG_NOW + 4 * 60_000;
+  const r2 = await fut.runFutures(t2, fut.createFuturesApi(scriptedBinance({ now: t2, fail: (u) => u.pathname === "/fapi/v1/ticker/price" && u.searchParams.get("symbol") === "SOLUSDT" })));
+  assert.equal(r2.doc.records.length, 0);
+  assert.equal(r2.doc.latest["SOL-15m"].state, "VERI_YOK");
+  // Run 3: data is back → the signal is recorded exactly once.
+  const t3 = SIG_NOW + 8 * 60_000;
+  const r3 = await fut.runFutures(t3, fut.createFuturesApi(scriptedBinance({ now: t3 })));
+  assert.deepEqual(r3.events.map((e) => `${e.rec.id}:${e.type}`), [`SOL-15m-${SIG_LAST.openTime}:NEW`]);
+  assert.equal(r3.doc.lastCandle["SOL-15m"], SIG_LAST.openTime);
+  // Run 4 and a forced re-evaluation of the same candle: never a second record.
+  const r4 = await fut.runFutures(t3 + 30_000, fut.createFuturesApi(scriptedBinance({ now: t3 + 30_000 })));
+  assert.deepEqual(r4.events.filter((e) => e.type === "NEW"), []);
+  const doc = await fut.readFuturesDoc(true);
+  doc.lastCandle = {};
+  doc.latest = {};
+  await store.writeJSON("futures/signals", doc);
+  const r5 = await fut.runFutures(t3 + 60_000, fut.createFuturesApi(scriptedBinance({ now: t3 + 60_000 })));
+  assert.deepEqual(r5.events.filter((e) => e.type === "NEW"), []);
+  assert.equal(r5.doc.records.filter((r) => r.symbol === "SOL" && r.tf === "15m").length, 1);
+});
+
+test("collector retry: a same-direction signal is not dropped while the open signal could not be tracked", async () => {
+  await reset();
+  const px = SIG_LAST.close;
+  const old = newFuturesRecord({ ...baseSignal("LONG"), id: "SOL-15m-old-long", symbol: "SOL", entry: px, sl: px * 0.99, tp1: px * 1.01, tp2: px * 1.02, tp3: px * 1.03, risk: px * 0.01, time: SIG_NOW - 3600_000, validUntil: SIG_NOW + 3600_000 });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [old], trackingSince: 1 });
+  // In reality the old LONG was stopped out 30 minutes ago, but 1m candles fail on the first run.
+  const first = minuteOf(old.time);
+  const feed = minuteFeed(first, 60, (i) => (i === 30 ? { high: px, low: px * 0.985, close: px * 0.99 } : { high: px * 1.002, low: px * 0.998, close: px }));
+  const r1 = await fut.runFutures(SIG_NOW, fut.createFuturesApi(scriptedBinance({ now: SIG_NOW, feeds: { SOL: feed }, fail: (u) => u.searchParams.get("interval") === "1m" })));
+  assert.deepEqual(r1.events, []);
+  assert.match(r1.doc.latest["SOL-15m"].reasons[0], /takibi güncellenemedi/);
+  assert.equal(r1.doc.lastCandle["SOL-15m"], undefined, "the candle is retried on the next run");
+  // Next run: tracking closes the old LONG at its stop, then the new LONG is recorded.
+  const t2 = SIG_NOW + 5 * 60_000;
+  const r2 = await fut.runFutures(t2, fut.createFuturesApi(scriptedBinance({ now: t2, feeds: { SOL: feed } })));
+  assert.deepEqual(r2.events.map((e) => `${e.rec.id}:${e.type}`), ["SOL-15m-old-long:SL", `SOL-15m-${SIG_LAST.openTime}:NEW`]);
+  assert.equal(r2.doc.records.filter((r) => r.status === "OPEN").length, 1);
+});
+
+test("collector: same-direction signal while the open one is tracked fine is not repeated", async () => {
+  await reset();
+  const px = SIG_LAST.close;
+  const old = newFuturesRecord({ ...baseSignal("LONG"), id: "SOL-15m-live-long", symbol: "SOL", entry: px, sl: px * 0.9, tp1: px * 1.1, tp2: px * 1.2, tp3: px * 1.3, risk: px * 0.1, time: SIG_NOW - 3600_000, validUntil: SIG_NOW + 3600_000 });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [old], trackingSince: 1 });
+  const feed = minuteFeed(minuteOf(old.time), 60, () => ({ high: px * 1.002, low: px * 0.998, close: px }));
+  const r = await fut.runFutures(SIG_NOW, fut.createFuturesApi(scriptedBinance({ now: SIG_NOW, feeds: { SOL: feed } })));
+  assert.deepEqual(r.events, []);
+  assert.equal(r.doc.records.length, 1);
+  assert.match(r.doc.latest["SOL-15m"].reasons[0], /Aynı yönde aktif LONG/);
+  assert.equal(r.doc.lastCandle["SOL-15m"], SIG_LAST.openTime);
+});
+
+test("collector: expired 15m signal closes at market; Telegram sends each result once", async () => {
+  await reset();
+  const t0 = 1_800_000_000_000;
+  const rec = newFuturesRecord({ ...baseSignal("SHORT"), id: "XRP-15m-exp", symbol: "XRP", time: t0 + 30_000, validUntil: t0 + 30_000 + VALIDITY_MS["15m"] });
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: [rec], trackingSince: 1 });
+  const feed = minuteFeed(minuteOf(rec.time), 300, () => ({ high: 100.5, low: 99, close: 99.5 }));
+  const now = minuteOf(rec.time) + 300 * 60_000;
+  const r = await fut.runFutures(now, fut.createFuturesApi(scriptedBinance({ now, feeds: { XRP: feed } })));
+  assert.deepEqual(r.events.map((e) => e.type), ["EXPIRED"]);
+  const done = r.doc.records[0];
+  assert.deepEqual([done.status, done.exit, done.r], ["EXPIRED", 99.5, 0.25]);
+  assert.ok(done.closedAt >= rec.validUntil);
+  const tg = fakeTelegram();
+  const futures = { events: r.events, records: r.doc.records, ledger: r.doc.ledger, latest: {}, prices: {} };
+  await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, now, tg);
+  await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, now + 60_000, tg);
+  assert.equal(tg.sent().filter((m) => /XRP/.test(m.body.text)).length, 1);
+});
+
+test("collector archives overflow into monthly blobs; API stats still cover every closed signal", async () => {
+  await reset();
+  const recs = [];
+  const n = fut.MAX_FUTURES_RECORDS + 5;
+  for (let i = 0; i < n; i++) {
+    const tf = i % 2 ? "1h" : "15m";
+    const r = newFuturesRecord({ ...baseSignal(), id: `BTC-${tf}-a${i}`, tf, time: Date.UTC(2026, 9, 25) + i * 3600_000 });
+    if (i < n - 2) reverseFutures(r, i % 3 === 0 ? 102 : 99, r.time + 60_000); // +1R or −0.5R
+    recs.push(r);
+  }
+  await store.writeJSON("futures/signals", { ...fut.emptyFuturesDoc(), records: recs, trackingSince: 1 });
+  const before = fut.statsBundle(recs);
+  const now = Date.UTC(2026, 11, 8);
+  const r = await fut.runFutures(now, fut.createFuturesApi(scriptedBinance({ now, fail: (u) => u.searchParams.get("interval") === "1m" })));
+  assert.equal(r.doc.records.length, fut.MAX_FUTURES_RECORDS);
+  assert.equal(r.doc.ledger.length, 5);
+  assert.equal(r.doc.records.filter((x) => x.status === "OPEN").length, 2, "open signals are never archived");
+  const after = fut.statsBundle(r.doc.records, r.doc.ledger);
+  assert.deepEqual(after, before);
+  assert.equal(after.byTf["15m"].closed + after.byTf["1h"].closed, n - 2);
+  const archived = await store.readJSON("futures/archive/2026-10", [], true);
+  assert.deepEqual(archived.map((x) => x.id), ["BTC-15m-a0", "BTC-1h-a1", "BTC-15m-a2", "BTC-1h-a3", "BTC-15m-a4"]);
+  assert.equal(archived[0].tp3, 106);
+  // Stored document read back gives the same numbers.
+  const doc = await fut.readFuturesDoc(true);
+  assert.deepEqual(fut.statsBundle(doc.records, doc.ledger), before);
+});
