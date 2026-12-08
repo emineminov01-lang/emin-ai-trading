@@ -104,8 +104,9 @@ export async function futuresPrice(api: FuturesApi, symbol: string) {
 
 export type FuturesEvent = { type: string; rec: any; time?: number; stop?: number };
 
-async function track(api: FuturesApi, rec: any, now: number): Promise<FuturesEvent[]> {
-  const events: FuturesEvent[] = [];
+// Events go straight into `events`: when a later page fails, what an earlier page already changed on
+// the record (TP1, TP2…) is still reported, because those candles are never processed again.
+async function track(api: FuturesApi, rec: any, now: number, events: FuturesEvent[]) {
   let start = Math.max(Math.ceil(rec.time / 60_000) * 60_000, (rec.lastEval ?? -Infinity) + 60_000);
   for (let page = 0; page < 3 && rec.status === "OPEN" && start < now; page++) {
     const candles = closedOnly(await futuresKlines(api, rec.symbol, "1m", { startTime: start, limit: 1000 }), now);
@@ -114,7 +115,6 @@ async function track(api: FuturesApi, rec: any, now: number): Promise<FuturesEve
     start = candles[candles.length - 1].openTime + 60_000;
     if (candles.length < 1000) break;
   }
-  return events;
 }
 
 export async function runFutures(now = Date.now(), api: FuturesApi = createFuturesApi()) {
@@ -130,12 +130,10 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
     doc.records
       .filter((r) => r.status === "OPEN")
       .map((rec) =>
-        track(api, rec, now)
-          .then((ev) => events.push(...ev))
-          .catch((e) => {
-            trackFailed.add(rec.id);
-            errors.push(`takip ${rec.symbol}-${rec.tf}: ${e?.message ?? e}`);
-          }),
+        track(api, rec, now, events).catch((e) => {
+          trackFailed.add(rec.id);
+          errors.push(`takip ${rec.symbol}-${rec.tf}: ${e?.message ?? e}`);
+        }),
       ),
   );
 
@@ -172,13 +170,14 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
             const open = doc.records.find((r) => r.symbol === symbol && r.tf === tf && r.status === "OPEN");
             if (doc.records.some((r) => r.id === sig.id)) {
               ev = { ...ev, state: "BEKLE", reasons: ["Bu mumun sinyali zaten gönderildi"], signal: undefined };
+            } else if (open && trackFailed.has(open.id)) {
+              // The open signal could not be brought up to date. Closing it as REVERSED now could hide a
+              // stop or target that already happened, and treating it as still active could drop a valid
+              // same-direction signal after a stop. Try again on the next run.
+              ev = { ...ev, state: "BEKLE", reasons: ["Açık sinyalin takibi güncellenemedi; yeni sinyal bir sonraki taramada denenecek"], signal: undefined };
+              retry = true;
             } else if (open && open.dir === sig.dir) {
               ev = { ...ev, state: "BEKLE", reasons: [`Aynı yönde aktif ${sig.dir} sinyali sürüyor; tekrar gönderilmedi`], signal: undefined };
-            } else if (open && trackFailed.has(open.id)) {
-              // The open signal could not be brought up to date: closing it as REVERSED now could hide a
-              // stop or target that already happened. Try again on the next run.
-              ev = { ...ev, state: "BEKLE", reasons: ["Açık sinyalin takibi güncellenemedi; ters sinyal bir sonraki taramada denenecek"], signal: undefined };
-              retry = true;
             } else {
               if (open) {
                 const r = reverseFutures(open, sig.entry, sig.time);
