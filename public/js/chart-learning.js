@@ -12,6 +12,10 @@
 // Trades are simulated with the same plan as the spot signals (engine.js): 1/3 at TP1, TP2, TP3, stop to
 // entry after TP1 and to TP1 after TP2, stop first when one candle touches both, expiry after
 // EXPIRY_CANDLES.
+// Costs (PR #15): every simulated trade also carries a net result after a fixed Binance spot fee and slippage
+// per side (COSTS, set a priori — never fitted to test data). Learning and all *Net statistics use the net
+// result; the learned and the non-learning engine are measured on the same fold candles, the same simulated
+// trades and the same one-position rule.
 import { EXPIRY_CANDLES, evaluateRecord, newSignalRecord, performanceStats, reverseRecord } from "./engine.js";
 import { MIN_CHART_CANDLES, PATTERN_LABEL, analyzeAt, buildContext } from "./chart-patterns.js";
 
@@ -26,6 +30,10 @@ export const CONF_BUCKETS = [
   [70, 101],
 ];
 export const MIN_CALIBRATION_N = 30;
+// Fewer closed trades than this: a result is shown, but never as a reliable success.
+export const MIN_RELIABLE_N = 30;
+// Per side, in % of price: Binance spot taker fee 0.1 % and an assumed 0.05 % slippage (entry and exit).
+export const COSTS = { feePct: 0.1, slippagePct: 0.05 };
 
 const round = (x, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : null);
 
@@ -123,8 +131,18 @@ export function signalFromAnalysis(a) {
   return { direction: d.action, entry: a.close, levels: d.levels, atr: a.indicators.atr, rsi: a.indicators.rsi, candleOpenTime: a.openTime, candleCloseTime: a.closeTime };
 }
 
+// Round-trip cost of a trade in R: entry and exit each pay fee + slippage on the position's notional.
+export function tradeCostR(rec, costs = COSTS) {
+  const risk = rec?.risk > 0 ? rec.risk : Math.abs((rec?.entry ?? 0) - (rec?.sl ?? 0));
+  if (!(risk > 0) || !Number.isFinite(rec?.entry)) return 0;
+  return round((rec.entry * 2 * (costs.feePct + costs.slippagePct)) / 100 / risk, 4);
+}
+
+// Result used for learning and net statistics: net R when known, otherwise the gross R.
+const tradeR = (t) => (Number.isFinite(t.netR) ? t.netR : t.rec.r);
+
 // Every LONG/SHORT decision simulated on the candles that came after it.
-export function simulateTrades(candles, analyses, symbol, tf) {
+export function simulateTrades(candles, analyses, symbol, tf, costs = COSTS) {
   const byClose = new Map(candles.map((c, i) => [c.closeTime, i]));
   const expiry = EXPIRY_CANDLES[tf] ?? 96;
   const trades = [];
@@ -136,9 +154,12 @@ export function simulateTrades(candles, analyses, symbol, tf) {
     const rec = newSignalRecord(symbol, tf, sig);
     rec.id = `BT-${rec.id}`;
     evaluateRecord(rec, candles.slice(i + 1, i + 2 + expiry));
+    const costR = tradeCostR(rec, costs);
     trades.push({
       i,
       rec,
+      costR,
+      netR: rec.status === "OPEN" || !Number.isFinite(rec.r) ? null : round(rec.r - costR, 4),
       dir: sig.direction,
       confidence: a.decision.scores.confidence,
       pattern: a.decision.primaryPattern,
@@ -166,22 +187,85 @@ const closedStats = (trades) => {
   return { closed: st.closed, open: st.open, wins: st.wins, losses: st.losses, flat: st.flat, winRate: st.winRate === null ? null : round(st.winRate, 3), avgR: st.avgR === null ? null : round(st.avgR, 3), sumR: round(st.sumR, 3), exits: st.exits };
 };
 
-// What a fold learns from past trades: the confidence threshold with the best average R (≥ 5 closed
-// trades) and the patterns that lost money (≥ 6 trades, average R < −0.25).
+// Statistics of closed trades on their net result (after costs), in close order: count, win rate (with a 95 %
+// Wilson interval), average R (± 95 %), total R, maximum drawdown in R and whether the sample is large enough.
+export function netStats(trades, minN = MIN_RELIABLE_N) {
+  const closed = trades.filter((t) => t.rec.status !== "OPEN" && Number.isFinite(tradeR(t))).sort((a, b) => (a.closeIndex ?? a.i) - (b.closeIndex ?? b.i));
+  const rs = closed.map(tradeR);
+  const n = rs.length;
+  const wins = rs.filter((r) => r > 0).length;
+  const losses = rs.filter((r) => r < 0).length;
+  const sum = rs.reduce((a, b) => a + b, 0);
+  const sumSq = rs.reduce((a, b) => a + b * b, 0);
+  const mean = n ? sum / n : null;
+  const sd = n > 1 ? Math.sqrt(Math.max(0, (sumSq - n * mean * mean) / (n - 1))) : null;
+  const se = sd !== null ? sd / Math.sqrt(n) : null;
+  let eq = 0;
+  let peak = 0;
+  let dd = 0;
+  for (const r of rs) {
+    eq += r;
+    peak = Math.max(peak, eq);
+    dd = Math.max(dd, peak - eq);
+  }
+  const p = n ? wins / n : null;
+  const z = 1.96;
+  const wilson = n
+    ? [(p + (z * z) / (2 * n) - z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n), (p + (z * z) / (2 * n) + z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n)]
+    : null;
+  const costs = closed.map((t) => t.costR ?? 0);
+  return {
+    closed: n,
+    open: trades.length - n,
+    wins,
+    losses,
+    flat: n - wins - losses,
+    winRate: p === null ? null : round(p, 3),
+    winRateCI: wilson ? wilson.map((x) => round(x, 3)) : null,
+    avgR: mean === null ? null : round(mean, 3),
+    avgRCI: se !== null ? [round(mean - z * se, 3), round(mean + z * se, 3)] : null,
+    sumR: round(sum, 3),
+    sumSq: round(sumSq, 4),
+    se: se === null ? null : round(se, 4),
+    maxDrawdownR: round(dd, 3),
+    avgCostR: costs.length ? round(costs.reduce((a, b) => a + b, 0) / costs.length, 4) : null,
+    sufficient: n >= minN,
+    minN,
+    sampleLabel: n >= minN ? "yeterli örneklem" : `YETERSİZ ÖRNEKLEM (${n} < ${minN} işlem) — güvenilir başarı değildir`,
+  };
+}
+
+// Learned engine vs non-learning engine (net results). "Better" only with enough trades on both sides and an
+// average-R difference larger than ~2 standard errors; otherwise it is said plainly that it is not shown.
+export function compareEngines(learned, baseline, minN = MIN_RELIABLE_N) {
+  if (!learned || !baseline) return { status: "NONE", label: "karşılaştırma yok" };
+  const diff = learned.avgR !== null && baseline.avgR !== null ? round(learned.avgR - baseline.avgR, 3) : null;
+  const se = learned.se !== null && baseline.se !== null ? Math.sqrt(learned.se ** 2 + baseline.se ** 2) : null;
+  const base = { diffAvgR: diff, diffSumR: round((learned.sumR ?? 0) - (baseline.sumR ?? 0), 3), diffMaxDD: learned.maxDrawdownR !== null && baseline.maxDrawdownR !== null ? round(learned.maxDrawdownR - baseline.maxDrawdownR, 3) : null, se: se === null ? null : round(se, 4), minN };
+  if (learned.closed < minN || baseline.closed < minN || diff === null) {
+    return { ...base, status: "INSUFFICIENT", label: `YETERSİZ VERİ — ${diff !== null && diff > 0 ? "öğrenen motor önde görünüyor ama" : "öğrenen motor daha iyi değil;"} örneklem yetersiz (öğrenen ${learned.closed}, öğrenmesiz ${baseline.closed} işlem; en az ${minN})` };
+  }
+  if (se !== null && diff > 1.96 * se) return { ...base, status: "BETTER", label: "ÖĞRENEN MOTOR DAHA İYİ (fark istatistiksel olarak anlamlı)" };
+  if (diff > 0) return { ...base, status: "NOT_SIGNIFICANT", label: "Fark anlamlı değil — öğrenen motorun üstünlüğü kanıtlanmadı" };
+  return { ...base, status: "NOT_BETTER", label: "ÖĞRENEN MOTOR DAHA İYİ DEĞİL" };
+}
+
+// What a fold learns from past trades: the confidence threshold with the best average net R (≥ 5 closed
+// trades) and the patterns that lost money (≥ 6 trades, average net R < −0.25).
 export function learnFromTrades(train) {
   let threshold = 0;
   let bestR = -Infinity;
   for (const thr of CONF_THRESHOLDS) {
     const sel = noOverlap(train.filter((t) => t.confidence >= thr)).picked.filter((t) => t.rec.status !== "OPEN");
     if (sel.length < 5) continue;
-    const avg = sel.reduce((s, t) => s + t.rec.r, 0) / sel.length;
+    const avg = sel.reduce((s, t) => s + tradeR(t), 0) / sel.length;
     if (avg > bestR + 1e-9) [bestR, threshold] = [avg, thr];
   }
   const by = new Map();
   for (const t of train) {
     if (!t.pattern || t.rec.status === "OPEN") continue;
     if (!by.has(t.pattern)) by.set(t.pattern, []);
-    by.get(t.pattern).push(t.rec.r);
+    by.get(t.pattern).push(tradeR(t));
   }
   const blocked = [...by].filter(([, rs]) => rs.length >= 6 && rs.reduce((a, b) => a + b, 0) / rs.length < -0.25).map(([k]) => k);
   return { threshold, blocked, trainTrades: train.length, trainAvgR: Number.isFinite(bestR) ? round(bestR, 3) : null };
@@ -196,6 +280,7 @@ export function walkForward(candles, analyses, symbol, tf, trades = simulateTrad
   const folds = [];
   const picked = [];
   const baseline = [];
+  const integrity = [];
   let openUntil = -1;
   let openBase = -1;
   for (let f = 0; f < WF.folds; f++) {
@@ -206,6 +291,8 @@ export function walkForward(candles, analyses, symbol, tf, trades = simulateTrad
     const learned = learnFromTrades(train);
     const window = trades.filter((t) => t.i >= testStart && t.i < testEnd);
     const cand = window.filter((t) => t.confidence >= learned.threshold && !learned.blocked.includes(t.pattern));
+    // Leakage check: nothing the fold learned from may reach into its test window.
+    integrity.push({ fold: f + 1, testStart, trainLatestClose: train.length ? Math.max(...train.map((t) => t.closeIndex)) : null, trainInTest: train.filter((t) => t.closeIndex >= testStart || t.i >= testStart).length, testBeforeStart: window.filter((t) => t.i < testStart).length });
     const sel = noOverlap(cand, openUntil);
     openUntil = sel.openUntil;
     const base = noOverlap(window, openBase);
@@ -222,9 +309,28 @@ export function walkForward(candles, analyses, symbol, tf, trades = simulateTrad
       learned,
       test: closedStats(sel.picked),
       baseline: closedStats(base.picked),
+      testNet: netStats(sel.picked),
+      baselineNet: netStats(base.picked),
+      windowTrades: window.length,
     });
   }
-  return { insufficient: false, folds, picked, baseline, trades };
+  const ids = new Set(baseline.map((t) => t.rec.id));
+  const windowIds = new Set(trades.filter((t) => t.i >= firstTest).map((t) => t.rec.id));
+  return {
+    insufficient: false,
+    folds,
+    picked,
+    baseline,
+    trades,
+    integrity: {
+      folds: integrity,
+      // Both engines trade the same simulated trades of the same fold candles under the same rules.
+      learnedOutsideCandidates: picked.filter((t) => !windowIds.has(t.rec.id)).length,
+      baselineOutsideCandidates: baseline.filter((t) => !windowIds.has(t.rec.id)).length,
+      learnedNotInBaselinePool: picked.filter((t) => !windowIds.has(t.rec.id) && !ids.has(t.rec.id)).length,
+      ok: integrity.every((x) => x.trainInTest === 0 && x.testBeforeStart === 0 && (x.trainLatestClose === null || x.trainLatestClose < x.testStart)),
+    },
+  };
 }
 
 // Drift: the last fold against the average of the earlier folds (closed trades only).
@@ -253,17 +359,48 @@ export function calibration(trades) {
   const closed = trades.filter((t) => t.rec.status !== "OPEN");
   const buckets = CONF_BUCKETS.map(([lo, hi]) => {
     const b = closed.filter((t) => t.confidence >= lo && t.confidence < hi);
-    const wins = b.filter((t) => t.rec.r > 0).length;
-    return { from: lo, to: Math.min(hi, 100), n: b.length, winRate: b.length ? round(wins / b.length, 3) : null, avgR: b.length ? round(b.reduce((s, t) => s + t.rec.r, 0) / b.length, 3) : null };
+    const wins = b.filter((t) => tradeR(t) > 0).length;
+    return { from: lo, to: Math.min(hi, 100), n: b.length, winRate: b.length ? round(wins / b.length, 3) : null, avgR: b.length ? round(b.reduce((s, t) => s + tradeR(t), 0) / b.length, 3) : null };
   });
   const used = buckets.filter((b) => b.n > 0);
-  return { buckets, calibrated: used.length > 0 && used.every((b) => b.n >= MIN_CALIBRATION_N), minN: MIN_CALIBRATION_N };
+  // Every bucket below MIN_CALIBRATION_N trades stays "KALİBRE EDİLMEDİ" (its win rate is not a probability).
+  const uncalibrated = buckets.filter((b) => b.n < MIN_CALIBRATION_N).map((b) => `${b.from}–${b.to}`);
+  return { buckets, calibrated: used.length > 0 && used.every((b) => b.n >= MIN_CALIBRATION_N), minN: MIN_CALIBRATION_N, uncalibrated, label: used.length > 0 && used.every((b) => b.n >= MIN_CALIBRATION_N) ? "kalibrasyon için yeterli örneklem" : "KALİBRE EDİLMEDİ" };
 }
 
 const compactTrade = (t) => ({ id: t.rec.id, time: t.rec.time, dir: t.dir, entry: t.rec.entry, sl: t.rec.sl, tp1: t.rec.tp1, tp2: t.rec.tp2, tp3: t.rec.tp3, status: t.rec.status, r: t.rec.r, closedAt: t.rec.closedAt, pattern: t.pattern, confidence: t.confidence });
 
-// Full learning report for one coin/timeframe.
-export function learnCombo(candles, symbol, tf, now = Date.now()) {
+// Higher-timeframe trend known at time t: htf = [[closeTime, trend], …] sorted by closeTime; only candles
+// whose closeTime ≤ t are used (no look-ahead).
+export function htfTrendAt(htf, t) {
+  let lo = 0;
+  let hi = htf.length - 1;
+  let best = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (htf[mid][0] <= t) {
+      best = htf[mid][1];
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return best;
+}
+
+// Report only (never a filter, never tuned): net results of the non-learning engine's trades split by whether
+// the 1h trend at the signal candle supported, was sideways or went against the trade direction.
+export function mtfBreakdown(trades, htf) {
+  if (!Array.isArray(htf) || !htf.length) return null;
+  const groups = { SUPPORT: [], NEUTRAL: [], AGAINST: [], UNKNOWN: [] };
+  for (const t of trades) {
+    const tr = htfTrendAt(htf, t.rec.time);
+    const want = t.dir === "LONG" ? "UP" : "DOWN";
+    groups[!tr ? "UNKNOWN" : tr === want ? "SUPPORT" : tr === "SIDEWAYS" ? "NEUTRAL" : "AGAINST"].push(t);
+  }
+  return Object.fromEntries(Object.entries(groups).map(([k, list]) => [k, netStats(list)]));
+}
+
+// Full learning report for one coin/timeframe. opts.htf: higher-timeframe trend series (see htfTrendAt).
+export function learnCombo(candles, symbol, tf, now = Date.now(), opts = {}) {
   const ds = buildDataset(candles, tf);
   const split = chronoSplit(ds.rows, ds.horizon);
   const trainP = patternOutcomes(split.train);
@@ -288,6 +425,13 @@ export function learnCombo(candles, symbol, tf, now = Date.now()) {
       test: closedStats(wf.picked),
       baseline: closedStats(wf.baseline),
       candidates: wf.trades.length,
+      // Net of costs (PR #15): same fold candles and simulated trades for both engines.
+      testNet: netStats(wf.picked),
+      baselineNet: netStats(wf.baseline),
+      comparison: compareEngines(netStats(wf.picked), netStats(wf.baseline)),
+      integrity: wf.integrity ?? null,
+      costs: { ...COSTS, note: "işlem başına giriş ve çıkışta komisyon + kayma" },
+      mtf: tf === "15m" && opts.htf ? mtfBreakdown(wf.baseline, opts.htf) : null,
     },
     signals: {
       successful: closed.filter((t) => t.rec.r > 0).map(compactTrade),
