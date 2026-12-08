@@ -435,10 +435,15 @@ export function targetHits(rec) {
   return [!!rec.tp1Hit || rec.status === "TP2", rec.status === "TP2", false];
 }
 
+// How a closed spot signal ended (each closed signal exactly once, so these add up to `closed`).
+// TP1 / TP2 are older records closed by the earlier rule (TP1 then entry, whole position at TP2).
+export const SPOT_EXIT_KINDS = ["SL", "BE_TP1", "PS_TP2", "TP3", "EXPIRED", "REVERSED", "TP1", "TP2"];
+
 // Performance from CLOSED records only: win rate = wins / closed, average R = sum of real R / closed.
 // Open records are counted as open and nothing else; a closed record without a real R is `invalid`.
+// `exits` = how each closed signal ended (sums to `closed`); tp1–tp3 = targets REACHED (overlapping).
 export function performanceStats(records) {
-  const st = { total: records.length, open: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, expired: 0, reversed: 0, sumR: 0 };
+  const st = { total: records.length, open: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, stops: 0, expired: 0, reversed: 0, sumR: 0, exits: Object.fromEntries(SPOT_EXIT_KINDS.map((k) => [k, 0])), otherExit: 0 };
   for (const r of records) {
     if (r.status === "OPEN") {
       st.open++;
@@ -455,16 +460,71 @@ export function performanceStats(records) {
     if (h[0]) st.tp1++;
     if (h[1]) st.tp2++;
     if (h[2]) st.tp3++;
+    if (r.status in st.exits) st.exits[r.status]++;
+    else st.otherExit++;
     if (r.status === "SL") st.sl++;
+    if (r.status === "SL" || r.status === "BE_TP1" || r.status === "PS_TP2" || r.status === "TP1") st.stops++;
     if (r.status === "EXPIRED") st.expired++;
     if (r.status === "REVERSED") st.reversed++;
     if (R > 0) st.wins++;
     else if (R < 0) st.losses++;
     else st.flat++;
   }
+  st.exitSum = Object.values(st.exits).reduce((a, b) => a + b, 0) + st.otherExit;
   st.winRate = st.closed ? st.wins / st.closed : null;
   st.avgR = st.closed ? st.sumR / st.closed : null;
   return st;
+}
+
+// Read-only check of stored spot records: duplicates, overlapping signals, wrong closes and results.
+// Older (scoring 1) records whose stored R differs from their real R are reported as LEGACY_SCORING:
+// their stored value is kept, statistics already use `realR`.
+export function auditSpot(records) {
+  const issues = [];
+  const add = (code, id, detail) => issues.push({ code, id, detail });
+  const seen = new Map();
+  for (const r of records) seen.set(r.id, (seen.get(r.id) ?? 0) + 1);
+  for (const [id, n] of seen) if (n > 1) add("DUPLICATE_ID", id, `${n} kez kayıtlı`);
+  const groups = new Map();
+  for (const r of records) {
+    const k = `${r.symbol}-${r.tf}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  for (const [k, list] of groups) {
+    const sorted = [...new Map(list.map((r) => [r.id, r])).values()].sort((a, b) => a.time - b.time);
+    const open = sorted.filter((r) => r.status === "OPEN");
+    if (open.length > 1) add("MULTIPLE_OPEN", k, `${open.length} açık sinyal`);
+    for (let i = 1; i < sorted.length; i++) {
+      const a = sorted[i - 1];
+      if (a.status === "OPEN" || (Number.isFinite(a.closedAt) && a.closedAt > sorted[i].time)) add("OVERLAP", sorted[i].id, `${a.id} kapanmadan yeni sinyal açıldı`);
+    }
+  }
+  const legacy = [];
+  for (const r of records) {
+    if (r.status === "OPEN") {
+      if ((r.r !== null && r.r !== undefined) || (r.exit !== null && r.exit !== undefined)) add("OPEN_WITH_RESULT", r.id, "açık sinyalde sonuç var");
+      continue;
+    }
+    if (!SPOT_EXIT_KINDS.includes(r.status)) add("UNKNOWN_STATUS", r.id, `bilinmeyen durum ${r.status}`);
+    const R = realR(r);
+    if (R === null) {
+      add("MISSING_R", r.id, "kapanmış sinyalin gerçek R değeri hesaplanamıyor");
+      continue;
+    }
+    if (r.scoring === SCORING_VERSION) {
+      const h = targetHits(r);
+      const want = { SL: [false, false, false], BE_TP1: [true, false, false], PS_TP2: [true, true, false], TP3: [true, true, true] }[r.status];
+      if (want && want.some((x, i) => x !== !!h[i])) add("STATUS_HITS_MISMATCH", r.id, `${r.status} durumu ile hedefler uyuşmuyor`);
+      const exp = round4(spotRealized({ ...r, hits: h }) + spotRemaining({ ...r, hits: h }) * ((dirSign(r) * (r.exit - r.entry)) / recRisk(r)));
+      if (Math.abs(exp - r.r) > 0.001) add("R_MISMATCH", r.id, `kayıtta ${r.r}R, hesaplanan ${exp}R`);
+    } else if (Number.isFinite(r.r) && Math.abs(r.r - R) > 0.001) {
+      legacy.push(r.id);
+    }
+  }
+  const st = performanceStats(records);
+  if (st.exitSum !== st.closed) add("STATS_EXIT_SUM", null, `kapanış nedenleri toplamı ${st.exitSum}, kapanan ${st.closed}`);
+  return { ok: issues.length === 0, checked: records.length, issues, legacyScoring: legacy };
 }
 
 // ---------------------------------------------------------------------------

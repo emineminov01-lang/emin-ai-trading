@@ -5,7 +5,7 @@
 import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
 import { liveFuturesView, readFuturesDoc, statsBundle, createFuturesApi, futuresPrice } from "../lib/futures.mts";
-import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS } from "../../public/js/futures.js";
+import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS, auditFutures } from "../../public/js/futures.js";
 
 const STALE_MS = 12 * 60_000;
 
@@ -36,6 +36,8 @@ export default panelOnly(async (req: Request) => {
         lastRun: doc.lastRun,
         trackingSince: doc.trackingSince,
         stats: statsBundle(doc.records, doc.ledger),
+        // Read-only consistency check of the stored futures records (nothing is changed).
+        audit: auditFutures(doc.records, now),
         open: doc.records.filter((r) => r.status === "OPEN"),
         history: doc.records.filter((r) => r.status !== "OPEN").slice(-100).reverse(),
         rules: { tick: FUTURES_TICK, validityMs: VALIDITY_MS },

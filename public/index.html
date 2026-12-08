@@ -238,7 +238,7 @@ header{position:relative}
 
 </table></div>
 
-<div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe, TP2 sonrası kâr koruma için TP1 seviyesine çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. Fiyat % kaldıraçsızdır.</div>
+<div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe, TP2 sonrası kâr koruma için TP1 seviyesine çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. "Kapanış nedeni" her kapanan sinyali bir kez sayar (stop, TP1/TP2 sonrası stop, TP3, süre doldu, ters sinyal) ve toplamı kapanan sayısına eşittir; "Hedefe ulaşan" ise kapanmadan önce TP1/TP2/TP3'e değmiş sinyalleri gösterir (örneğin TP1'e ulaşıp süresi dolan sinyal hem TP1'de hem süre doldu'da görünür). Fiyat % kaldıraçsızdır.</div>
 
 </div>
 
@@ -426,7 +426,7 @@ groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
 fmtPrice, fmtUsd, SPOT_STATUS_LABEL
 } from "./js/engine.js";
 
-import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind } from "./js/futures.js";
+import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL } from "./js/futures.js";
 
 import { ensureSignedIn } from "./js/auth.js";
 
@@ -800,6 +800,25 @@ const STATUS_TR=SPOT_STATUS_LABEL;
 
 function statBox(label,value,cls=""){return `<div class="stat"><small>${label}</small><b class="${cls}">${value}</b></div>`}
 
+const SPOT_EXIT_LABEL={SL:"Stop (TP1 öncesi)",BE_TP1:"TP1 sonrası stop (giriş)",PS_TP2:"TP2 sonrası stop (TP1)",TP3:"TP3",EXPIRED:"Süre doldu",REVERSED:"Ters sinyal",TP1:"TP1 → giriş (eski kural)",TP2:"TP2 (eski kural)"};
+
+// How every closed signal ended: one exit per signal, so the parts always add up to "Kapanan".
+function exitBreakdown(st,labels){
+if(!st.closed)return "—";
+const parts=Object.entries(st.exits||{}).filter(([,n])=>n>0).map(([k,n])=>`${n} ${labels[k]??esc(k)}`);
+if(st.otherExit)parts.push(`${st.otherExit} diğer`);
+return `<small>${parts.join(" · ")} <span class="muted">(toplam ${st.exitSum??st.closed} = kapanan ${st.closed})</span></small>`;
+}
+
+// Targets reached by closed signals. These overlap (TP2 implies TP1) and are not exit reasons.
+const reachedBox=(st,extra="")=>statBox("Hedefe ulaşan (kapanan)",`TP1 ${st.tp1} · TP2 ${st.tp2} · TP3 ${st.tp3}`+extra);
+
+function auditNote(a){
+if(!a)return "";
+if(a.ok)return `<div class="note">Veri denetimi: ${a.checked} kayıt kontrol edildi, tutarsızlık yok (yinelenen sinyal, yanlış kapanış, hatalı R).${a.legacyScoring?.length?` ${a.legacyScoring.length} eski kural kaydının saklı R değeri korunuyor; istatistik gerçek sonucunu kullanıyor.`:""}</div>`;
+return `<div class="note red">⚠ Veri denetimi: ${a.issues.length} tutarsızlık bulundu (kayıtlar değiştirilmedi)<ul class="reasons">${a.issues.slice(0,8).map(i=>`<li>${esc(i.code)}${i.id?" · "+esc(i.id):""}: ${esc(i.detail)}</li>`).join("")}</ul></div>`;
+}
+
 function statsBlock(title,st){
 const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
 const ar=st.avgR===null?"—":(st.avgR>=0?"+":"")+st.avgR.toFixed(2)+"R";
@@ -808,7 +827,8 @@ ${statBox("Kapanan / açık",st.closed+" / "+st.open)}
 ${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>${st.flat?` <small>(${st.flat} başa baş)</small>`:""}`)}
 ${statBox("Kazanma oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
 ${statBox("Ortalama R",ar,st.avgR>0?"green":st.avgR===null?"":"red")}
-${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`)}
+${statBox("Kapanış nedeni",exitBreakdown(st,SPOT_EXIT_LABEL))}
+${reachedBox(st)}
 </div>`;
 }
 
@@ -819,7 +839,7 @@ if(!r.ok)throw Error();
 const j=await r.json();
 $("perfStats").innerHTML=
 statsBlock("Tümü",j.overall)+statsBlock("15 dakika",j.byTf["15m"])+statsBlock("1 saat",j.byTf["1h"])+
-`<div class="note">${j.trackingSince?"Takip başlangıcı: "+dateTR(j.trackingSince)+" · ":""}${j.lastRun?"Son tarama: "+timeTR(j.lastRun):"Sunucu taraması henüz çalışmadı (yalnızca yayındaki sürümde 5 dakikada bir çalışır)."}</div>`;
+auditNote(j.audit)+`<div class="note">${j.trackingSince?"Takip başlangıcı: "+dateTR(j.trackingSince)+" · ":""}${j.lastRun?"Son tarama: "+timeTR(j.lastRun):"Sunucu taraması henüz çalışmadı (yalnızca yayındaki sürümde 5 dakikada bir çalışır)."}</div>`;
 $("perfRows").innerHTML=j.records.length?j.records.slice(0,40).map(x=>{
 const cls=x.dir==="LONG"?"green":"red";
 const R=x.status==="OPEN"?null:(x.realR??x.r);
@@ -967,7 +987,8 @@ ${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span clas
 ${statBox("Başarı oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
 ${statBox("Ortalama R",rTxt(st.avgR),rCls(st.avgR))}
 ${statBox("Toplam R",rTxt(st.closed?st.sumR:null),rCls(st.sumR))}
-${statBox("TP1 / TP2 / TP3 / Stop",`${st.tp1} / ${st.tp2} / ${st.tp3} / ${st.sl}`+(st.openTp1?` <small>(+${st.openTp1} açıkta TP1)</small>`:""))}
+${statBox("Kapanış nedeni",exitBreakdown(st,EXIT_LABEL))}
+${reachedBox(st,st.openTp1?` <small>(+${st.openTp1} açık sinyal TP1'de, sonuca dahil değil)</small>`:"")}
 </div>`;
 }
 
@@ -997,7 +1018,7 @@ return futCard(s,tf,j.latest?.[key],open,j.prices?.[s]?.price,j.mode);
 }
 const st=j.stats;
 $("futStats").innerHTML=st.overall.total?
-futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf):
+futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf)+auditNote(j.audit):
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
 $("futRows").innerHTML=(j.history||[]).slice(0,50).map(x=>`<tr>
 <td>${dateTR(x.time)}</td><td>${x.symbol}</td><td>${x.tf}</td>

@@ -359,14 +359,39 @@ export function openR(rec, price) {
   return realizedR(rec) + remainingShare(rec) * ((s * (price - rec.entry)) / rec.risk);
 }
 
+// How a closed signal ended. Every closed signal has exactly one exit, so these always add up to
+// `closed` (unlike the TP1/TP2/TP3 "reached" counts, which overlap: a signal that reached TP1 and then
+// expired counts as TP1 reached AND as SÜRE DOLDU).
+export const EXIT_KINDS = ["SL", "BE_TP1", "BE_TP2", "PS_TP2", "TP3", "EXPIRED", "REVERSED"];
+export const EXIT_LABEL = {
+  SL: "Stop (TP1 öncesi)",
+  BE_TP1: "TP1 sonrası stop (giriş)",
+  BE_TP2: "TP2 sonrası stop (giriş, eski kural)",
+  PS_TP2: "TP2 sonrası stop (TP1)",
+  TP3: "TP3",
+  EXPIRED: "Süre doldu",
+  REVERSED: "Ters sinyal",
+};
+export const emptyExits = () => Object.fromEntries(EXIT_KINDS.map((k) => [k, 0]));
+
+// R of a closed record recomputed from its own fields (targets reached + exit price):
+//   each reached target i adds 1/3 · rr[i]; the part still open closes at `exit`.
+export function expectedR(rec) {
+  if (!rec || rec.status === "OPEN" || !(rec.risk > 0) || !Number.isFinite(rec.exit) || !Array.isArray(rec.hits) || !Array.isArray(rec.rr)) return null;
+  const s = rec.dir === "LONG" ? 1 : -1;
+  return Number((realizedR(rec) + remainingShare(rec) * ((s * (rec.exit - rec.entry)) / rec.risk)).toFixed(4));
+}
+
 // Performance of a set of records. Only CLOSED signals count towards the result:
 //   closed   = every finished signal (STOP, TP1/TP2 then stop, TP3, expiry, opposite signal)
 //   winRate  = wins / closed (R > 0), avgR = sum of realised R / closed — open signals are never included
-//   tp1–tp3  = closed signals that reached that target; open signals that already hit TP1 are only shown
-//              separately as `openTp1`, they are not results yet
+//   exits    = how each closed signal ended (sums to `closed`); `stops` = every stop exit
+//              (SL + TP1-sonrası + TP2-sonrası), `sl` = only the initial stop before TP1
+//   tp1–tp3  = closed signals that REACHED that target (overlapping counts, not exits); open signals that
+//              already hit TP1 are only shown separately as `openTp1`, they are not results yet
 // A closed record without a valid R (should never happen) is counted as `invalid` and left out.
 export function futuresStats(records) {
-  const st = { total: records.length, open: 0, openTp1: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, expired: 0, reversed: 0, sumR: 0, sumPct: 0 };
+  const st = { total: records.length, open: 0, openTp1: 0, closed: 0, invalid: 0, wins: 0, losses: 0, flat: 0, tp1: 0, tp2: 0, tp3: 0, sl: 0, stops: 0, expired: 0, reversed: 0, sumR: 0, sumPct: 0, exits: emptyExits(), otherExit: 0 };
   for (const r of records) {
     if (r.status === "OPEN") {
       st.open++;
@@ -383,15 +408,96 @@ export function futuresStats(records) {
     if (r.hits?.[0]) st.tp1++;
     if (r.hits?.[1]) st.tp2++;
     if (r.hits?.[2]) st.tp3++;
+    if (r.status in st.exits) st.exits[r.status]++;
+    else st.otherExit++;
     if (r.status === "SL") st.sl++;
+    if (r.status === "SL" || r.status === "BE_TP1" || r.status === "BE_TP2" || r.status === "PS_TP2") st.stops++;
     if (r.status === "EXPIRED") st.expired++;
     if (r.status === "REVERSED") st.reversed++;
     if (r.r > 0) st.wins++;
     else if (r.r < 0) st.losses++;
     else st.flat++;
   }
+  st.exitSum = Object.values(st.exits).reduce((a, b) => a + b, 0) + st.otherExit;
   st.winRate = st.closed ? st.wins / st.closed : null;
   st.avgR = st.closed ? st.sumR / st.closed : null;
   st.avgPct = st.closed ? st.sumPct / st.closed : null;
   return st;
+}
+
+// ---------------------------------------------------------------------------
+// Data audit (read only: reports problems, never changes a record)
+// ---------------------------------------------------------------------------
+
+const EXIT_PRICE = { SL: "sl", BE_TP1: "entry", BE_TP2: "entry", PS_TP2: "tp1", TP3: "tp3" };
+const near = (a, b, tol) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol;
+
+// Checks stored futures records for duplicate signals, wrong closes and wrong results.
+// Returns { ok, checked, issues: [{ code, id, detail }] }. `now` is only used to flag open signals
+// that are well past their validity (tracking has fallen behind).
+export function auditFutures(records, now = Date.now()) {
+  const issues = [];
+  const add = (code, id, detail) => issues.push({ code, id, detail });
+  const seen = new Map();
+  for (const r of records) seen.set(r.id, (seen.get(r.id) ?? 0) + 1);
+  for (const [id, n] of seen) if (n > 1) add("DUPLICATE_ID", id, `${n} kez kayıtlı`);
+
+  // One signal at a time per coin/timeframe: the next one may start only when the previous has closed.
+  const groups = new Map();
+  for (const r of records) {
+    const k = `${r.symbol}-${r.tf}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  for (const [k, list] of groups) {
+    const sorted = [...new Map(list.map((r) => [r.id, r])).values()].sort((a, b) => a.time - b.time);
+    const open = sorted.filter((r) => r.status === "OPEN");
+    if (open.length > 1) add("MULTIPLE_OPEN", k, `${open.length} açık sinyal: ${open.map((r) => r.id).join(", ")}`);
+    for (let i = 1; i < sorted.length; i++) {
+      const a = sorted[i - 1];
+      const b = sorted[i];
+      if (a.status !== "OPEN" && Number.isFinite(a.closedAt) && a.closedAt > b.time) {
+        add("OVERLAP", b.id, `${a.id} kapanmadan (${new Date(a.closedAt).toISOString()}) yeni sinyal açıldı`);
+      }
+      if (a.status === "OPEN") add("OVERLAP", b.id, `${a.id} hâlâ açıkken yeni sinyal açıldı`);
+    }
+  }
+
+  for (const r of records) {
+    const hits = Array.isArray(r.hits) ? r.hits : [false, false, false];
+    if (!isCompleteSignal(r)) add("INCOMPLETE_LEVELS", r.id, "giriş / stop / TP seviyeleri eksik veya sırası yanlış");
+    if ((hits[1] && !hits[0]) || (hits[2] && !hits[1])) add("HITS_ORDER", r.id, `hedef sırası tutarsız ${JSON.stringify(hits)}`);
+    if (r.status === "OPEN") {
+      if (r.r !== null && r.r !== undefined) add("OPEN_WITH_RESULT", r.id, "açık sinyalde R değeri var");
+      if (r.exit !== null && r.exit !== undefined) add("OPEN_WITH_RESULT", r.id, "açık sinyalde çıkış fiyatı var");
+      if (hits[2]) add("OPEN_AFTER_TP3", r.id, "TP3 vurulmuş ama sinyal açık");
+      if (Number.isFinite(r.validUntil) && now - r.validUntil > 30 * 60_000) add("OPEN_PAST_VALIDITY", r.id, "geçerlilik süresi 30 dakikadan uzun süredir dolmuş, takip gecikmiş");
+      continue;
+    }
+    if (!(r.status in EXIT_LABEL)) add("UNKNOWN_STATUS", r.id, `bilinmeyen durum ${r.status}`);
+    const want = {
+      SL: [false, false, false],
+      BE_TP1: [true, false, false],
+      BE_TP2: [true, true, false],
+      PS_TP2: [true, true, false],
+      TP3: [true, true, true],
+    }[r.status];
+    if (want && want.some((h, i) => h !== !!hits[i])) add("STATUS_HITS_MISMATCH", r.id, `${r.status} durumu ile hedefler ${JSON.stringify(hits)} uyuşmuyor`);
+    if (r.status === "EXPIRED" && hits[2]) add("STATUS_HITS_MISMATCH", r.id, "TP3 vurulmuş ama SÜRE DOLDU olarak kapanmış");
+    const tick = Number(FUTURES_TICK[r.symbol] ?? 0) / 2 || 1e-9;
+    const field = EXIT_PRICE[r.status];
+    if (field && !near(r.exit, r[field], tick)) add("WRONG_EXIT_PRICE", r.id, `${r.status} çıkışı ${field} (${r[field]}) olmalı, kayıtta ${r.exit}`);
+    if (!Number.isFinite(r.closedAt) || r.closedAt < r.time) add("BAD_CLOSE_TIME", r.id, "kapanış zamanı eksik veya girişten önce");
+    if (r.status === "EXPIRED" && Number.isFinite(r.validUntil) && r.closedAt < r.validUntil) add("EARLY_EXPIRY", r.id, "geçerlilik dolmadan SÜRE DOLDU yazılmış");
+    if (r.status !== "EXPIRED" && r.status !== "REVERSED" && Number.isFinite(r.validUntil) && r.closedAt > r.validUntil + 60_000) {
+      add("LATE_CLOSE", r.id, "geçerlilik dolduktan sonra stop/hedef ile kapanmış");
+    }
+    const exp = expectedR(r);
+    if (!Number.isFinite(r.r)) add("MISSING_R", r.id, "kapanmış sinyalde R yok");
+    else if (exp !== null && Math.abs(exp - r.r) > 0.001) add("R_MISMATCH", r.id, `kayıtta ${r.r}R, hedefler ve çıkıştan hesaplanan ${exp}R`);
+  }
+  const st = futuresStats(records);
+  if (st.exitSum !== st.closed) add("STATS_EXIT_SUM", null, `kapanış nedenleri toplamı ${st.exitSum}, kapanan ${st.closed}`);
+  if (st.wins + st.losses + st.flat !== st.closed) add("STATS_WL_SUM", null, "kazanç + kayıp + başa baş ≠ kapanan");
+  return { ok: issues.length === 0, checked: records.length, issues };
 }
