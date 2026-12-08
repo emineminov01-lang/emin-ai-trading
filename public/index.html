@@ -108,6 +108,16 @@ h4{color:#9bb5a3;font-size:13px;letter-spacing:.5px;margin:16px 0 8px}
 
 footer{text-align:center;color:#718879;padding:20px}
 
+.cai-grid{display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-top:12px}
+.cai-img{width:100%;border:1px solid #1f3b29;border-radius:8px;background:#0b1210;display:block;min-height:120px}
+.cai-scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:10px 0}
+.pill{display:inline-block;padding:2px 7px;border-radius:10px;font-size:11px;margin:2px 3px 2px 0;border:1px solid #2c5a3d;color:#c9d8ce}
+.pill.pending{border-style:dashed;color:#91a99a}
+.pill.bull{border-color:#39e879;color:#39e879}
+.pill.bear{border-color:#ff6262;color:#ff6262}
+.warn{color:#f5c542}
+@media(max-width:800px){.cai-grid{grid-template-columns:1fr}}
+
 @media(max-width:700px){.cards{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
 
 @media(max-width:450px){.coins{grid-template-columns:1fr}}
@@ -239,6 +249,33 @@ header{position:relative}
 </table></div>
 
 <div class="note">Takip 1 dakikalık vadeli mumlarla yapılır: TP1, TP2 ve TP3'te pozisyonun 1/3'ü kapanmış sayılır, TP1 sonrası stop girişe, TP2 sonrası kâr koruma için TP1 seviyesine çekilir; stop ve hedef aynı mumdaysa stop önce sayılır. Geçerlilik: 15 dk sinyali 4 saat, 1 saat sinyali 24 saat. Kazanç = R &gt; 0, kayıp = R &lt; 0. "Kapanış nedeni" her kapanan sinyali bir kez sayar (stop, TP1/TP2 sonrası stop, TP3, süre doldu, ters sinyal) ve toplamı kapanan sayısına eşittir; "Hedefe ulaşan" ise kapanmadan önce TP1/TP2/TP3'e değmiş sinyalleri gösterir (örneğin TP1'e ulaşıp süresi dolan sinyal hem TP1'de hem süre doldu'da görünür). Fiyat % kaldıraçsızdır.</div>
+
+</div>
+
+<div class="panel" id="chartAi">
+
+<h2>AI GRAFİK ANALİZİ</h2>
+
+<div class="row">
+<label for="caiSymbol">Coin:</label>
+<select id="caiSymbol"><option>BTC</option><option>ETH</option><option>XRP</option><option>SOL</option></select>
+<label for="caiTf">Zaman dilimi:</label>
+<select id="caiTf"><option value="15m">15 Dakika</option><option value="1h">1 Saat</option></select>
+<button id="caiVisionBtn">GÖRSEL AI ANALİZİ</button>
+<button id="caiLearnBtn">ÖĞRENMEYİ GÜNCELLE</button>
+<small id="caiMeta"></small>
+</div>
+
+<div class="note">Matematiksel analiz yalnızca kapanmış mumlarla yapılır: mum formasyonları (Engulfing, Pin Bar, Doji, Hammer / Shooting Star), grafik formasyonları (ikili tepe/dip, omuz-baş-omuz), destek/direnç, kırılım / sahte kırılım / retest, HH-HL / LH-LL yapısı, trend dönüşleri, hacim anomalileri ve EMA 20/50/200, RSI 14, MACD 12/26/9, ATR 14, Bollinger 20/2. Doğrulanmamış formasyonlar kesikli çerçeveyle gösterilir ve karara dahil edilmez. Görsel AI, sunucunun çizdiği grafik görüntüsünü okur; karar matematiksel motordan gelir, görsel sonuç yalnızca karşılaştırılır ve uyuşmazlık raporlanır.</div>
+
+<div class="scroll"><table class="compact">
+<thead><tr><th>Coin</th><th>TF</th><th>Tanınan formasyon</th><th>Trend</th><th class="num">Destek / Direnç</th><th>Matematik</th><th>Görsel AI</th><th>Karar</th><th class="num">Tahmini skor</th><th class="num">Geçmiş başarı</th></tr></thead>
+<tbody id="caiRows"><tr><td colspan="10" class="muted">Grafik analizi yükleniyor...</td></tr></tbody>
+</table></div>
+
+<div id="caiDetail"></div>
+
+<div class="note">Güven skoru <b>tahmini</b> bir skordur: trend, onaylı formasyon, momentum, hacim ve risk/ödülden hesaplanır; kalibre edilmedikçe gerçek başarı olasılığı değildir. "Geçmiş başarı" walk-forward backtest (her dönem yalnızca kendinden önce kapanmış simüle işlemlerden öğrenir) ve canlı ileri takip sonuçlarıdır; yalnızca kapanmış işlemler sayılır. Stop Loss / Take Profit yalnızca analiz ve simülasyon içindir — emir gönderilmez, kaldıraç yoktur.</div>
 
 </div>
 
@@ -427,6 +464,8 @@ fmtPrice, fmtUsd, SPOT_STATUS_LABEL
 } from "./js/engine.js";
 
 import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL } from "./js/futures.js";
+
+import { PATTERN_LABEL, TREND_TR, STATUS_TR as CAI_STATUS } from "./js/chart-patterns.js";
 
 import { ensureSignedIn } from "./js/auth.js";
 
@@ -1034,6 +1073,170 @@ $("futSource").textContent="Vadeli sinyal servisine ulaşılamadı — sinyal g�
 }
 }
 
+// ---------- AI GRAFİK ANALİZİ (server computed; analysis only) ----------
+let caiData=null;
+const pctTxt=x=>x===null||x===undefined||!Number.isFinite(x)?"—":"%"+Math.round(x*100);
+const actCls=a=>a==="LONG"?"green":a==="SHORT"?"red":"";
+const trendCls=d=>d==="UP"?"green":d==="DOWN"?"red":"";
+function patPill(p){
+const cls=p.status!=="CONFIRMED"?"pending":p.dir>0?"bull":p.dir<0?"bear":"";
+return `<span class="pill ${cls}" title="${esc(p.detail||"")}">${esc(p.label||PATTERN_LABEL[p.type]||p.type)} · ${esc(CAI_STATUS[p.status]||p.status)}</span>`;
+}
+function caiSuccess(c){
+const t=c.learning?.test;const l=c.live;
+const bt=t&&t.closed?`BT ${pctTxt(t.winRate)} <small>(${t.closed})</small>`:"BT —";
+const lv=l&&l.closed?`canlı ${pctTxt(l.winRate)} <small>(${l.closed})</small>`:`canlı — <small>(${l?.open??0} açık)</small>`;
+return `${bt}<br>${lv}`;
+}
+function caiRow(c){
+const m=c.math;
+if(!m)return `<tr><td><b>${c.symbol}</b></td><td>${c.tf}</td><td colspan="8" class="muted">Veri alınamadı</td></tr>`;
+const d=m.decision;
+const conf=m.patterns.filter(p=>p.status==="CONFIRMED"&&p.dir);
+const pend=m.patterns.filter(p=>p.status==="PENDING"&&p.dir);
+const pats=conf.length?conf.map(p=>esc(PATTERN_LABEL[p.type]||p.type)).join(", "):"<span class=\"muted\">onaylı yok</span>";
+const v=c.vision,cmp=c.comparison;
+const vis=v?.ok?`<b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>· ${esc(cmp?.label||"")}${cmp&&!cmp.sameCandle?" · eski mum":""}</small>`:`<span class="muted">${v?.error?"kullanılamadı":"çalıştırılmadı"}</span>`;
+const warn=v?.ok&&cmp&&cmp.status!=="MATCH"?` <span class="warn" title="Görsel AI ile uyuşmazlık">⚠</span>`:"";
+return `<tr data-key="${c.key}" style="cursor:pointer">
+<td><b>${c.symbol}</b></td><td>${c.tf}</td>
+<td>${pats}${pend.length?` <small class="muted">+${pend.length} doğrulanmamış</small>`:""}</td>
+<td class="${trendCls(m.trend.direction)}">${TREND_TR[m.trend.direction]}<br><small>${esc(m.trend.labels.join(" · ")||"—")}</small></td>
+<td class="num"><span class="green">${fmtPrice(m.nearestSupport)}</span><br><span class="red">${fmtPrice(m.nearestResistance)}</span></td>
+<td>${d.action==="BEKLE"?`BEKLE <small>(aday ${d.candidate})</small>`:`<b class="${actCls(d.action)}">${d.action}</b>`}</td>
+<td>${vis}</td>
+<td><span class="tag ${d.action==="LONG"?"buy":d.action==="SHORT"?"sell":"neutral"}">${d.action}</span>${warn}</td>
+<td class="num">${d.scores.confidence}<small>/100</small></td>
+<td class="num">${caiSuccess(c)}</td></tr>`;
+}
+function caiStatsLine(st){
+if(!st||!st.closed)return "kapanmış işlem yok";
+return `${st.closed} kapanan · <span class="green">${st.wins}</span>/<span class="red">${st.losses}</span>${st.flat?` (${st.flat} başa baş)`:""} · ${pctTxt(st.winRate)} · ort. <span class="${rCls(st.avgR)}">${rTxt(st.avgR)}</span>`;
+}
+function caiDetail(){
+const box=$("caiDetail");
+if(!caiData){box.innerHTML="";return}
+const key=$("caiSymbol").value+"-"+$("caiTf").value;
+const c=caiData.combos.find(x=>x.key===key);
+if(!c||!c.math){box.innerHTML=`<div class="card muted">${esc(key)}: analiz verisi yok.</div>`;return}
+const m=c.math,d=m.decision,ind=m.indicators,s=d.scores;
+const lv=d.levels;
+const img=`/api/chart-ai/image?symbol=${encodeURIComponent(c.symbol)}&tf=${encodeURIComponent(c.tf)}&t=${m.openTime}`;
+const v=c.vision,cmp=c.comparison;
+const visionHtml=v?.ok?`
+<div class="note"><b>Görsel AI (${esc(v.model)})</b> · ${dateTR(v.at)}${cmp&&!cmp.sameCandle?' · <span class="warn">önceki mum için yapıldı</span>':""}${v.cached?" · önbellek":""}</div>
+<table class="compact">
+<tr><td>Görsel karar</td><td><b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>(modelin kendi tahmini güveni ${v.confidence??"—"}/100)</small></td></tr>
+<tr><td>Görsel trend</td><td class="${trendCls(v.trend)}">${TREND_TR[v.trend]||esc(v.trend)}</td></tr>
+<tr><td>Görülen formasyon</td><td>${v.patterns.length?v.patterns.map(p=>`<span class="pill ${!p.confirmed?"pending":p.dir>0?"bull":p.dir<0?"bear":""}">${esc(p.label)}${p.confirmed?"":" · doğrulanmamış"}</span>`).join(""):"—"}</td></tr>
+<tr><td>Destek / direnç</td><td><span class="green">${v.support.map(fmtPrice).join(" · ")||"—"}</span> / <span class="red">${v.resistance.map(fmtPrice).join(" · ")||"—"}</span></td></tr>
+<tr><td>LONG bölgesi</td><td>${v.longZone?fmtPrice(v.longZone.from)+" – "+fmtPrice(v.longZone.to):"—"}</td></tr>
+<tr><td>SHORT bölgesi</td><td>${v.shortZone?fmtPrice(v.shortZone.from)+" – "+fmtPrice(v.shortZone.to):"—"}</td></tr>
+</table>
+<div class="note">${esc(v.summary||"")}</div>
+${cmp?`<div class="note"><b>Karşılaştırma: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b> (uyum ${cmp.score}/100)<ul class="reasons">${cmp.matches.map(x=>`<li class="green">${esc(x)}</li>`).join("")}${cmp.mismatches.map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul></div>`:""}`
+:`<div class="note">${v?.error?esc(v.error):"Bu grafik için henüz görsel AI analizi yapılmadı. \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."}</div>`;
+const L=c.learning;
+const learnHtml=L?`
+<div class="note"><b>Öğrenme ve walk-forward backtest</b> · ${dateTR(L.generatedAt)}${L.stale?' · <span class="warn">son çalıştırmada güncellenemedi</span>':""}</div>
+<table class="compact">
+<tr><td>Veri seti</td><td>${L.candles} kapanmış mum (${dateTR(L.from)} – ${dateTR(L.to)}) · ${L.dataset.labeled} etiketli satır · ufuk ${L.dataset.horizonBars} mum</td></tr>
+<tr><td>Kronolojik ayrım</td><td>eğitim ${L.dataset.train.n} (${dateTR(L.dataset.train.from)} – ${dateTR(L.dataset.train.to)}) · test ${L.dataset.test.n} (${dateTR(L.dataset.test.from)}'den) · ${L.dataset.embargoBars} mum boşluk</td></tr>
+<tr><td>Walk-forward test</td><td>${caiStatsLine(L.test)}</td></tr>
+<tr><td>Öğrenmesiz motor</td><td>${caiStatsLine(L.baseline)}</td></tr>
+<tr><td>Başarılı / başarısız</td><td><span class="green">${L.successful}</span> / <span class="red">${L.failed}</span>${L.flat?` · ${L.flat} başa baş`:""}</td></tr>
+<tr><td>Bozulma izleme</td><td class="${L.drift.status==="DEGRADED"?"red":L.drift.status==="STABLE"?"green":"muted"}">${esc(L.drift.label)}${L.drift.detail?` <small>${esc(L.drift.detail)}</small>`:""}</td></tr>
+<tr><td>Çalıştırmalar arası</td><td class="${c.runDrift.status==="DEGRADED"?"red":c.runDrift.status==="STABLE"?"green":"muted"}">${esc(c.runDrift.label)} <small>(${c.runDrift.runs} çalıştırma)</small></td></tr>
+</table>
+<div class="note">Dönemler: ${L.folds.map(f=>`#${f.fold} ${f.test.closed} işlem ${f.test.closed?pctTxt(f.test.winRate)+" "+rTxt(f.test.avgR):""} (eşik ${f.threshold}${f.blocked.length?", filtre "+f.blocked.length:""})`).join(" · ")||"—"}</div>
+<div class="note">Skor dilimlerine göre test sonucu ${L.calibration.calibrated?"":"<span class=\"warn\">(kalibre değil: her dilimde en az "+L.calibration.minN+" işlem gerekir)</span>"}: ${L.calibration.buckets.map(b=>`${b.from}–${b.to}: ${b.n?pctTxt(b.winRate)+" ("+b.n+")":"—"}`).join(" · ")}</div>
+${L.patterns.length?`<div class="scroll"><table class="compact"><thead><tr><th>Formasyon → sonraki ${L.dataset.horizonBars} mum</th><th class="num">Eğitim n · isabet · ort. ATR</th><th class="num">Test n · isabet · ort. ATR</th></tr></thead><tbody>${L.patterns.map(p=>`<tr><td>${esc(p.label)}</td><td class="num">${p.train.n} · ${pctTxt(p.train.hitRate)} · ${p.train.avgMoveAtr??"—"}</td><td class="num">${p.test.n} · ${pctTxt(p.test.hitRate)} · ${p.test.avgMoveAtr??"—"}</td></tr>`).join("")}</tbody></table></div>`:""}
+${L.lastFailed.length||L.lastSuccessful.length?`<div class="note">Son başarılı: ${L.lastSuccessful.map(t=>`${dateTR(t.time+1)} ${t.dir} ${rTxt(t.r)}`).join(" · ")||"—"}<br>Son başarısız: ${L.lastFailed.map(t=>`${dateTR(t.time+1)} ${t.dir} ${rTxt(t.r)}`).join(" · ")||"—"}</div>`:""}`
+:`<div class="note">Öğrenme raporu henüz yok. Yayındaki sürümde saatte bir otomatik çalışır; "ÖĞRENMEYİ GÜNCELLE" ile şimdi oluşturulabilir.</div>`;
+const open=c.open;
+box.innerHTML=`<div class="cai-grid">
+<div class="card">
+<h3>${esc(c.symbol)} / USDT <small>· ${c.tf==="15m"?"15 dk":"1 saat"} · mum ${dateTR(m.closeTime+1)}</small></h3>
+<img class="cai-img" src="${img}" alt="${esc(c.symbol)} ${esc(c.tf)} mum grafiği (görsel AI'nin okuduğu görüntü)" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'note',textContent:'Grafik görüntüsü alınamadı.'}))">
+<div class="note">Görsel AI'nin okuduğu görüntü: son 120 kapanmış mum, EMA 20 (sarı) / 50 (mavi) / 200 (mor), hacim. Matematiksel seviyeler bilinçli olarak çizilmez.</div>
+<div class="signal ${actCls(d.action)}">${d.action}${d.action==="BEKLE"?` <small>· aday ${d.candidate}</small>`:""}</div>
+<div class="cai-scores">
+${statBox("Güven (tahmini)",s.confidence+"/100")}
+${statBox("Formasyon uyumu","%"+s.patternAlignment)}
+${statBox("Trend yönü",`<span class="${trendCls(m.trend.direction)}">${TREND_TR[m.trend.direction]}</span> <small>${s.trend}</small>`)}
+${statBox("Hacim onayı",s.volume>=100?'<span class="green">VAR</span>':s.volume>0?'<span class="warn">ZAYIF</span>':'<span class="red">YOK</span>')}
+${statBox("Risk / ödül",s.riskReward??"—")}
+</div>
+<div class="note">${esc(d.scoreNote)}</div>
+${lv?`<table class="compact"><tr><td>Giriş (simülasyon)</td><td class="num">${fmtPrice(m.close)}</td></tr><tr><td>Stop Loss</td><td class="num red">${fmtPrice(lv.sl)}</td></tr><tr><td>TP1 / TP2 / TP3</td><td class="num">${fmtPrice(lv.tp1)} / ${fmtPrice(lv.tp2)} / ${fmtPrice(lv.tp3)}</td></tr><tr><td>Hedef seviye</td><td class="num">${fmtPrice(d.target)}</td></tr></table>`:""}
+<div class="note"><b>Analiz gerekçesi</b></div>
+<ul class="reasons">${d.reasons.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
+${d.blockers.length?`<div class="note"><b>Neden BEKLE</b></div><ul class="reasons">${d.blockers.map(r=>`<li class="warn">${esc(r)}</li>`).join("")}</ul>`:""}
+<div class="note"><b>Formasyonlar</b></div>
+<div>${m.patterns.length?m.patterns.map(patPill).join(""):'<span class="muted">Formasyon yok</span>'}</div>
+</div>
+<div class="card">
+<table class="compact">
+<tr><td>EMA 20 / 50 / 200</td><td class="num">${fmtPrice(ind.ema20)} / ${fmtPrice(ind.ema50)} / ${fmtPrice(ind.ema200)}</td></tr>
+<tr><td>RSI 14</td><td class="num">${Number.isFinite(ind.rsi)?ind.rsi.toFixed(1):"—"}</td></tr>
+<tr><td>MACD 12/26/9</td><td class="num ${ind.macd.hist>=0?"green":"red"}">${Number.isFinite(ind.macd.line)?ind.macd.line.toPrecision(4):"—"} / ${Number.isFinite(ind.macd.signal)?ind.macd.signal.toPrecision(4):"—"}</td></tr>
+<tr><td>ATR 14</td><td class="num">${fmtPrice(ind.atr)}</td></tr>
+<tr><td>Bollinger 20/2</td><td class="num">${fmtPrice(ind.bb.lower)} – ${fmtPrice(ind.bb.upper)} <small>%B ${ind.bb.pctB??"—"}</small></td></tr>
+<tr><td>Hacim</td><td class="num">${esc(ind.volume.label)} · ${ind.volume.ratio??"—"}× <small>z ${ind.volume.z??"—"}</small></td></tr>
+<tr><td>Destek</td><td class="num green">${m.support.map(l=>fmtPrice(l.price)+(l.touches>1?` <small>(${l.touches}×)</small>`:"")).join("<br>")||"—"}</td></tr>
+<tr><td>Direnç</td><td class="num red">${m.resistance.map(l=>fmtPrice(l.price)+(l.touches>1?` <small>(${l.touches}×)</small>`:"")).join("<br>")||"—"}</td></tr>
+<tr><td>Canlı ileri takip</td><td>${caiStatsLine(c.live)}${open?`<br>Açık: <b class="${actCls(open.dir)}">${esc(open.dir)}</b> ${fmtPrice(open.entry)} · ${dateTR(open.time+1)}`:""}</td></tr>
+</table>
+${visionHtml}
+${learnHtml}
+</div>
+</div>`;
+}
+function renderChartAi(){
+if(!caiData)return;
+$("caiRows").innerHTML=caiData.combos.map(caiRow).join("");
+$("caiRows").querySelectorAll("tr[data-key]").forEach(tr=>tr.addEventListener("click",()=>{const [s,tf]=tr.dataset.key.split("-");$("caiSymbol").value=s;$("caiTf").value=tf;caiDetail()}));
+const lo=caiData.live.overall;
+$("caiMeta").textContent=`${caiData.mode==="stored"?"Son sunucu taraması "+dateTR(caiData.lastRun):"Canlı hesaplandı (zamanlanmış tarama yayındaki sürümde 15 dakikada bir çalışır)"} · Görsel AI: ${caiData.vision.model}, bugün ${caiData.vision.usedToday}/${caiData.vision.dailyLimit} · Canlı takip: ${lo.closed} kapanan, ${lo.open} açık`;
+caiDetail();
+}
+async function loadChartAi(){
+try{
+const r=await fetch("/api/chart-ai");
+if(!r.ok)throw Error();
+caiData=await r.json();
+renderChartAi();
+}catch(e){
+$("caiRows").innerHTML=`<tr><td colspan="10" class="muted">Grafik analizi servisine ulaşılamadı.</td></tr>`;
+}
+}
+async function runChartVision(){
+const btn=$("caiVisionBtn");
+btn.disabled=true;
+$("caiMeta").textContent="Görsel AI grafiği okuyor...";
+try{
+const r=await fetch("/api/chart-ai/vision",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({symbol:$("caiSymbol").value,tf:$("caiTf").value})});
+const j=await r.json().catch(()=>({}));
+if(!j.ok)$("caiMeta").textContent=j.error||"Görsel AI kullanılamadı; matematiksel analiz geçerli.";
+await loadChartAi();
+if(!j.ok)$("caiMeta").textContent=j.error||"Görsel AI kullanılamadı; matematiksel analiz geçerli.";
+}catch(e){$("caiMeta").textContent="Görsel AI kullanılamadı; matematiksel analiz geçerli."}
+finally{btn.disabled=false}
+}
+async function runChartLearn(){
+const btn=$("caiLearnBtn");
+btn.disabled=true;
+$("caiMeta").textContent="Geçmiş mumlardan öğreniliyor (walk-forward backtest)...";
+try{
+const r=await fetch("/api/chart-ai/learn",{method:"POST"});
+const j=await r.json().catch(()=>({}));
+await loadChartAi();
+if(j.cached)$("caiMeta").textContent=`Öğrenme raporu ${dateTR(j.generatedAt)} tarihinde güncellendi; 10 dakika içinde tekrar çalıştırılmaz.`;
+else if(!j.ok)$("caiMeta").textContent=j.error||"Öğrenme çalıştırılamadı.";
+}catch(e){$("caiMeta").textContent="Öğrenme çalıştırılamadı."}
+finally{btn.disabled=false}
+}
+
 // ---------- Wiring ----------
 
 $("analyzeBtn").addEventListener("click",analyzeAll);
@@ -1047,6 +1250,14 @@ $("aiBtn").addEventListener("click",generateCommentary);
 $("tgBtn").addEventListener("click",sendTelegram);
 
 $("bvBtn").addEventListener("click",testBitvavo);
+
+$("caiVisionBtn").addEventListener("click",runChartVision);
+
+$("caiLearnBtn").addEventListener("click",runChartLearn);
+
+$("caiSymbol").addEventListener("change",caiDetail);
+
+$("caiTf").addEventListener("change",caiDetail);
 
 loadPrices();
 
@@ -1066,6 +1277,8 @@ loadBitvavo();
 
 loadFutures();
 
+loadChartAi();
+
 setInterval(loadPrices,10000);
 
 setInterval(renderLivePrices,1000);
@@ -1083,6 +1296,8 @@ setInterval(loadTelegram,5*60000);
 setInterval(loadBitvavo,5*60000);
 
 setInterval(loadFutures,60000);
+
+setInterval(loadChartAi,3*60000);
 
 </script>
 
