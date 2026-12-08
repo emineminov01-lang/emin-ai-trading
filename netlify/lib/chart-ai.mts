@@ -14,7 +14,7 @@ import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../pub
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
 import { learnCombo, recordDecision } from "../../public/js/chart-learning.js";
 import { compareAnalyses } from "../../public/js/chart-vision.js";
-import { klines, klinesHistory } from "./binance.mts";
+import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
 import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision } from "./chart-vision.mts";
 import { archiveOverflow, dayKey, readJSON, withLedger, writeJSON } from "./store.mts";
@@ -46,12 +46,59 @@ export async function readChartDoc(strong = false): Promise<ChartDoc> {
 export const comboKey = (s: string, tf: string) => `${s}-${tf}`;
 export const isCombo = (s: unknown, tf: unknown) => typeof s === "string" && typeof tf === "string" && SYMBOLS.includes(s) && tf in TIMEFRAMES;
 
+// Open time of the most recent candle that has fully closed at `now` (Binance candles are UTC-aligned).
+export const expectedLastOpen = (tf: string, now = Date.now()) => {
+  const ms = (TIMEFRAMES as any)[tf];
+  return Math.floor(now / ms) * ms - ms;
+};
+
+// Where the analysed candles came from and how fresh they are; shown next to every AI result.
+export function dataInfo(tf: string, candles: any[], src: { host?: string; fetchedAt?: number }, issues: any[], now = Date.now()) {
+  const ms = (TIMEFRAMES as any)[tf];
+  const last = candles[candles.length - 1];
+  const expected = expectedLastOpen(tf, now);
+  return {
+    market: "Binance spot",
+    source: src.host ?? null,
+    interval: tf,
+    fetchedAt: src.fetchedAt ?? now,
+    candles: candles.length,
+    firstOpenTime: candles[0]?.openTime ?? null,
+    lastOpenTime: last?.openTime ?? null,
+    lastCloseTime: last?.closeTime ?? null,
+    expectedLastOpenTime: expected,
+    // 0 = the newest closed candle is the one expected at `now`; >0 = the data is that many candles behind.
+    lagCandles: last ? Math.max(0, Math.round((expected - last.openTime) / ms)) : null,
+    // The still-forming candle is always dropped; only candles with closeTime < now are analysed.
+    closedOnly: !!last && last.closeTime < now,
+    formingDropped: issues.filter((i: any) => i.code === "FORMING").length,
+  };
+}
+
 // Latest closed spot candles of one coin/timeframe, validated (forming candle dropped).
 export async function chartCandles(symbol: string, tf: string, now = Date.now()) {
-  const v = validateCandles(await klines(symbol, tf), (TIMEFRAMES as any)[tf], now);
+  const src = await klinesWithSource(symbol, tf);
+  const v = validateCandles(src.candles, (TIMEFRAMES as any)[tf], now);
   if (!v.ok) throw new Error(`Mum verisi geçersiz: ${v.issues.slice(0, 3).map((i: any) => i.code).join(", ")}`);
-  return v;
+  return { ...v, data: dataInfo(tf, v.candles, src, v.issues, now) };
 }
+
+// Candles up to and including the candle opened at `end` (so an image matches the analysis it belongs to).
+export function candlesUntil(candles: any[], end: number | null) {
+  if (!Number.isFinite(end)) return candles;
+  const out = candles.filter((c) => c.openTime <= (end as number));
+  return out.length ? out : candles;
+}
+
+// Math summary stored / served per coin and timeframe, with the data it is based on.
+export const mathEntry = (symbol: string, tf: string, v: any, a: any, now: number) => ({
+  ...summarizeChart(a),
+  symbol,
+  tf,
+  checkedAt: now,
+  dataIssues: v.issues.filter((i: any) => i.code !== "FORMING").length,
+  data: v.data ?? null,
+});
 
 export function analyzeCandleSet(candles: any[]) {
   const ctx = buildContext(candles);
@@ -67,7 +114,7 @@ export async function visionUsedToday(now = Date.now()) {
 }
 
 // Same closed candle → cached result. Daily cap → { ok:false, limited:true }. Never throws.
-export async function visionFor(symbol: string, tf: string, candles: any[], analysis: any, now = Date.now(), force = false) {
+export async function visionFor(symbol: string, tf: string, candles: any[], analysis: any, now = Date.now(), force = false, data: any = null) {
   const key = `chart-ai/vision/${comboKey(symbol, tf)}`;
   const cached = await readJSON<any>(key, null, true);
   if (!force && cached?.ok && cached.candleOpenTime === analysis.openTime) return { ...cached, cached: true };
@@ -80,13 +127,22 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   let res: any;
   try {
     const { png, meta } = renderChartPng(candles);
-    res = { ...(await runVision(png, symbol, tf, meta, now)), candleOpenTime: analysis.openTime, symbol, tf };
+    res = {
+      ...(await runVision(png, symbol, tf, meta, now)),
+      candleOpenTime: analysis.openTime,
+      candleCloseTime: analysis.closeTime,
+      symbol,
+      tf,
+      // Exactly what the model saw: the same closed candles as the math analysis of this candle.
+      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close },
+    };
   } catch (e: any) {
-    res = { ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now, candleOpenTime: analysis.openTime };
+    res = { ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now, candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
     console.error("chart render failed:", redact(e?.message ?? e));
   }
   if (res.ok) {
-    res.comparison = compareAnalyses(summarizeChart(analysis), res);
+    // Compared with the math analysis of the very same candle.
+    res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime };
     await writeJSON(key, res);
   }
   return res;
@@ -102,7 +158,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
   const errors: string[] = [];
   const updated: string[] = [];
   const added: any[] = [];
-  const work: Record<string, { candles: any[]; a: any }> = {};
+  const work: Record<string, { candles: any[]; a: any; data: any }> = {};
   await Promise.all(
     Object.entries(TIMEFRAMES).flatMap(([tf, ms]) =>
       SYMBOLS.map(async (symbol) => {
@@ -116,9 +172,9 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
           for (const rec of doc.records) if (rec.symbol === symbol && rec.tf === tf && rec.status === "OPEN") evaluateRecord(rec, v.candles);
           const r = recordDecision(doc.records, symbol, tf, a);
           if (r.added) added.push(r.added);
-          doc.latest[key] = { ...summarizeChart(a), symbol, tf, checkedAt: now, dataIssues: v.issues.filter((i: any) => i.code !== "FORMING").length };
+          doc.latest[key] = mathEntry(symbol, tf, v, a, now);
           doc.lastCandle[key] = a.openTime;
-          work[key] = { candles: v.candles, a };
+          work[key] = { candles: v.candles, a, data: v.data };
           updated.push(key);
         } catch (e: any) {
           // Nothing is changed for this coin/timeframe; it is retried on the next run.
@@ -137,7 +193,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
     for (const rec of added.slice(0, AUTO_VISION_PER_RUN)) {
       const w = work[comboKey(rec.symbol, rec.tf)];
       if (!w) continue;
-      const v = await visionFor(rec.symbol, rec.tf, w.candles, w.a, now);
+      const v = await visionFor(rec.symbol, rec.tf, w.candles, w.a, now, false, w.data);
       rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null } : { error: v.error };
     }
   }
@@ -246,24 +302,32 @@ const liveStats = (records: any[]) => {
 export async function chartView(now = Date.now()) {
   const [doc, learning, history, used] = await Promise.all([readChartDoc(), readJSON<any>(LEARN_KEY, null), readLearningHistory(now), visionUsedToday(now)]);
   const fresh = !!doc.lastRun && now - doc.lastRun < STALE_MS;
-  let latest = doc.latest;
+  const latest: Record<string, any> = fresh ? { ...doc.latest } : {};
   const errors: string[] = [];
-  if (!fresh) {
-    // Scheduled run missing (e.g. Deploy Preview): compute live, store nothing.
-    latest = {};
-    await Promise.all(
-      Object.keys(TIMEFRAMES).flatMap((tf) =>
-        SYMBOLS.map(async (s) => {
-          try {
-            const v = await chartCandles(s, tf, now);
-            latest[comboKey(s, tf)] = { ...summarizeChart(analyzeCandleSet(v.candles)), symbol: s, tf, checkedAt: now, dataIssues: v.issues.filter((i: any) => i.code !== "FORMING").length };
-          } catch (e: any) {
-            errors.push(`${comboKey(s, tf)}: ${redact(e?.message ?? e)}`);
-          }
-        }),
-      ),
-    );
-  }
+  // Scheduled run missing (e.g. Deploy Preview): everything is computed live. Otherwise only a coin/timeframe
+  // whose stored analysis is older than the newest closed candle (just after a candle close, or a failed
+  // scheduled step) is recomputed live, so the panel never presents an older candle as the current one.
+  // Live results are served only, never stored.
+  const liveKeys: string[] = [];
+  for (const tf of Object.keys(TIMEFRAMES))
+    for (const s of SYMBOLS) {
+      const key = comboKey(s, tf);
+      if (!fresh || !latest[key] || latest[key].openTime < expectedLastOpen(tf, now)) liveKeys.push(key);
+    }
+  const refreshed: string[] = [];
+  await Promise.all(
+    liveKeys.map(async (key) => {
+      const [s, tf] = key.split("-");
+      try {
+        const v = await chartCandles(s, tf, now);
+        latest[key] = { ...mathEntry(s, tf, v, analyzeCandleSet(v.candles), now), live: true };
+        refreshed.push(key);
+      } catch (e: any) {
+        // The stored (older) analysis stays visible and is flagged by its lag below.
+        errors.push(`${key}: ${redact(e?.message ?? e)}`);
+      }
+    }),
+  );
   const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readJSON<any>(`chart-ai/vision/${comboKey(s, tf)}`, null))));
   const all = withLedger(doc.records, doc.ledger ?? []);
   const combos = [];
@@ -273,7 +337,16 @@ export async function chartView(now = Date.now()) {
       const key = comboKey(s, tf);
       const math = latest[key] ?? null;
       const vision = visions[n++];
-      const comparison = vision?.ok ? { ...compareAnalyses(math, vision), sameCandle: !!math && vision.candleOpenTime === math.openTime } : null;
+      // A comparison is only meaningful for the same candle. When the Vision AI result belongs to an earlier
+      // candle, the comparison made at that time (against the math of that candle) is shown, marked as such.
+      const sameCandle = !!math && !!vision?.ok && vision.candleOpenTime === math.openTime;
+      const comparison = vision?.ok
+        ? sameCandle
+          ? { ...compareAnalyses(math, vision), sameCandle: true, candleOpenTime: math.openTime }
+          : { ...(vision.comparison ?? compareAnalyses(null, vision)), sameCandle: false, candleOpenTime: vision.candleOpenTime }
+        : null;
+      const expected = expectedLastOpen(tf, now);
+      const freshness = math ? { expectedLastOpenTime: expected, lagCandles: Math.max(0, Math.round((expected - math.openTime) / (TIMEFRAMES as any)[tf])) } : null;
       combos.push({
         key,
         symbol: s,
@@ -281,6 +354,7 @@ export async function chartView(now = Date.now()) {
         math,
         vision,
         comparison,
+        freshness,
         open: doc.records.find((r) => r.symbol === s && r.tf === tf && r.status === "OPEN") ?? null,
         live: liveStats(all.filter((r) => r.symbol === s && r.tf === tf)),
         learning: learningSummary(learning?.combos?.[key]),
@@ -297,7 +371,8 @@ export async function chartView(now = Date.now()) {
     trackingSince: doc.trackingSince,
     learningAt: learning?.generatedAt ?? null,
     learningErrors: learning?.errors ?? [],
-    errors: fresh ? doc.errors : errors,
+    errors: fresh ? [...(doc.errors ?? []), ...errors] : errors,
+    refreshed,
     combos,
     live: { overall: liveStats(all), byTf },
     history: doc.records.filter((r) => r.status !== "OPEN").slice(-30).reverse(),

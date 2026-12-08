@@ -74,6 +74,16 @@ async function refreshIfNeeded(marginS = 600) {
   else if (r && !r.gate && (r.status === 400 || r.status === 401)) clearSession();
 }
 
+// One renewal at a time: on iPhone Safari a resumed tab fires every panel timer at once.
+let renewing = null;
+function renewSession() {
+  return (renewing ??= refreshIfNeeded()
+    .catch(() => {})
+    .finally(() => {
+      renewing = null;
+    }));
+}
+
 // ── Identity flows (exported for tests). Each resolves to { ok, error? } and stores the session on success.
 export async function signIn(email, password) {
   const r = await identity("/token", { form: { grant_type: "password", username: String(email).trim(), password: String(password) } });
@@ -257,9 +267,12 @@ function addLogoutButton(email) {
 function installFetchGuard() {
   const real = window.fetch.bind(window);
   window.fetch = async (input, init) => {
-    const res = await real(input, init);
     const url = typeof input === "string" ? input : input?.url ?? "";
     const u = new URL(url, location.href);
+    // A tab resumed after a long pause still holds an expired access token: renew it before a panel API call
+    // first, so the request does not go out with the stale cookie and get rejected as signed out.
+    if (u.origin === location.origin && /^\/api\/(?!auth\/)/.test(u.pathname)) await renewSession();
+    const res = await real(input, init);
     if ((res.status === 401 || res.status === 403) && u.origin === location.origin && /^\/api\/(?!auth\/)/.test(u.pathname)) {
       // Only the panel guard's answers carry an "auth" field (other 403s, e.g. a cooldown, are left alone).
       const body = await res.clone().json().catch(() => null);
@@ -296,10 +309,10 @@ export async function ensureSignedIn() {
       const me = r && r.ok ? await r.json().catch(() => null) : null;
       if (me?.panelAccess) {
         installFetchGuard();
-        setInterval(() => refreshIfNeeded().catch(() => {}), 4 * 60_000);
+        setInterval(renewSession, 4 * 60_000);
         // iPhone Safari pauses timers in the background: renew as soon as the tab is visible again.
         document.addEventListener("visibilitychange", () => {
-          if (document.visibilityState === "visible") refreshIfNeeded().catch(() => {});
+          if (document.visibilityState === "visible") renewSession();
         });
         document.body.classList.add("authed");
         addLogoutButton(me.email);
