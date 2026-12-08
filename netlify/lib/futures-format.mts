@@ -1,5 +1,5 @@
 // Telegram messages for Binance Futures signals (HTML parse mode, every dynamic value escaped).
-import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, openR, stopKind } from "../../public/js/futures.js";
+import { EXIT_LABEL, FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, openR, stopKind } from "../../public/js/futures.js";
 import { DISCLAIMER, TF_LABEL, dateTR, esc } from "./telegram-format.mts";
 
 const DIR_ICON: Record<string, string> = { LONG: "🟢", SHORT: "🔴" };
@@ -20,7 +20,20 @@ export type FuturesStats = {
   tp2: number;
   tp3: number;
   sl: number;
+  exits?: Record<string, number>;
+  exitSum?: number;
+  otherExit?: number;
 };
+
+// How every closed signal ended (adds up to the closed count) and, apart, which targets were reached.
+export function exitLine(st: FuturesStats | null | undefined) {
+  if (!st || !st.closed) return null;
+  const parts = Object.entries(st.exits ?? {})
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${n} ${esc(EXIT_LABEL[k as keyof typeof EXIT_LABEL] ?? k)}`);
+  if (st.otherExit) parts.push(`${st.otherExit} diğer`);
+  return `   Kapanış nedeni: ${parts.join(" · ")} (toplam ${st.exitSum ?? st.closed}) · hedefe ulaşan: TP1 ${st.tp1} / TP2 ${st.tp2} / TP3 ${st.tp3}`;
+}
 
 // Win rate and average R are from closed signals only; open signals are listed apart.
 export function statsLine(st: FuturesStats | null | undefined) {
@@ -216,7 +229,13 @@ export function futuresCoinMessage(
 export function futuresPerformanceMessage(bundle: { overall: FuturesStats; byTf: Record<string, FuturesStats>; bySymbol: Record<string, FuturesStats> }, records: any[], trackingSince: number | null) {
   const out = [`📈 <b>VADELİ SİNYAL PERFORMANSI</b>`, `<i>${trackingSince ? `${dateTR(trackingSince)} (TSİ) tarihinden beri` : "Takip henüz başlamadı"}</i>`, ""];
   out.push(`<b>Genel</b>: ${statsLine(bundle.overall)}`);
-  for (const tf of ["15m", "1h"]) out.push(`<b>${TF_LABEL[tf]}</b>: ${statsLine(bundle.byTf[tf])}`);
+  const ex = exitLine(bundle.overall);
+  if (ex) out.push(ex);
+  for (const tf of ["15m", "1h"]) {
+    out.push(`<b>${TF_LABEL[tf]}</b>: ${statsLine(bundle.byTf[tf])}`);
+    const e = exitLine(bundle.byTf[tf]);
+    if (e) out.push(e);
+  }
   out.push("");
   for (const s of FUTURES_SYMBOLS) out.push(`<b>${s}</b>: ${statsLine(bundle.bySymbol[s])}`);
   const recent = records.filter((r) => r.status !== "OPEN").slice(-5).reverse();

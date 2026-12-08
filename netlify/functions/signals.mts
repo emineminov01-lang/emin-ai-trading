@@ -1,7 +1,7 @@
 // GET /api/signals — signal history (closed candles) and performance statistics.
 import { panelOnly } from "../lib/auth.mts";
 import type { Config } from "@netlify/functions";
-import { SYMBOLS, TIMEFRAMES, performanceStats, realR, targetHits } from "../../public/js/engine.js";
+import { SYMBOLS, TIMEFRAMES, auditSpot, performanceStats, realR, targetHits } from "../../public/js/engine.js";
 import { emptySignals, emptyState, readJSON, withLedger, type CollectorState, type SignalsDoc } from "../lib/store.mts";
 
 export default panelOnly(async (req: Request) => {
@@ -22,6 +22,8 @@ export default panelOnly(async (req: Request) => {
       overall: performanceStats(all),
       byTf,
       bySymbol,
+      // Read-only consistency check of the stored spot records (nothing is changed).
+      audit: auditSpot(records),
       // `realR` is the real result of a closed signal (older records were scored with rounded-up rules).
       records: records
         .slice(-200)
