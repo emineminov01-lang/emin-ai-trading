@@ -28,7 +28,7 @@ function firstJson(text) {
 const num = (x) => (typeof x === "number" ? x : typeof x === "string" ? Number(x.replace(",", ".")) : NaN);
 
 // Returns { ok, trend, bias, confidence, patterns, support, resistance, longZone, shortZone, summary, readClose,
-// lastCandle, volume, dropped }.
+// lastCandle, volume, fieldIssues, dropped }.
 // Prices outside the drawn range (±10 %) are dropped; unknown pattern names are dropped.
 export function parseVisionResponse(text, range) {
   const j = typeof text === "object" && text !== null ? text : firstJson(text);
@@ -71,6 +71,16 @@ export function parseVisionResponse(text, range) {
   const readClose = j.last_close === undefined || j.last_close === null ? null : price(j.last_close);
   const lc = String(j.last_candle ?? "").toLowerCase();
   const vol = String(j.volume ?? "").toUpperCase();
+  const lastCandle = lc === "green" || lc === "up" ? "UP" : lc === "red" || lc === "down" ? "DOWN" : lc === "doji" || lc === "neutral" ? "FLAT" : null;
+  // Missing or invalid data-check fields are listed; the server then reports VERİ UYUŞMAZLIĞI (never current).
+  const fieldIssues = [];
+  const miss = (v) => v === undefined || v === null || v === "";
+  if (miss(j.last_close)) fieldIssues.push({ field: "last_close", issue: "MISSING" });
+  else if (readClose === null) fieldIssues.push({ field: "last_close", issue: "INVALID" });
+  if (miss(j.last_candle)) fieldIssues.push({ field: "last_candle", issue: "MISSING" });
+  else if (lastCandle === null) fieldIssues.push({ field: "last_candle", issue: "INVALID" });
+  if (miss(j.volume)) fieldIssues.push({ field: "volume", issue: "MISSING" });
+  else if (!VISION_VOLUMES.has(vol)) fieldIssues.push({ field: "volume", issue: "INVALID" });
   return {
     ok: true,
     trend: TRENDS.has(trend) ? trend : "SIDEWAYS",
@@ -83,8 +93,9 @@ export function parseVisionResponse(text, range) {
     shortZone: zone(j.short_zone ?? j.shortZone),
     summary: String(j.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 600),
     readClose,
-    lastCandle: lc === "green" || lc === "up" ? "UP" : lc === "red" || lc === "down" ? "DOWN" : lc === "doji" || lc === "neutral" ? "FLAT" : null,
+    lastCandle,
     volume: VISION_VOLUMES.has(vol) ? vol : null,
+    fieldIssues,
     dropped,
   };
 }

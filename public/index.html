@@ -1137,7 +1137,8 @@ return `<span class="pill ${cls}" title="${esc(p.detail||"")}">${esc(p.label||PA
 }
 function caiSuccess(c){
 const t=c.learning?.test;const l=c.live;
-const bt=t&&t.closed?`BT ${pctTxt(t.winRate)} <small>(${t.closed})</small>`:"BT —";
+const tn=c.learning?.testNet;
+const bt=tn&&tn.closed?`BT net ${pctTxt(tn.winRate)} <small>(${tn.closed})</small>`:t&&t.closed?`BT brüt ${pctTxt(t.winRate)} <small>(${t.closed})</small>`:"BT —";
 const lv=l&&l.closed?`canlı ${pctTxt(l.winRate)} <small>(${l.closed})</small>`:`canlı — <small>(${l?.open??0} açık)</small>`;
 return `${bt}<br>${lv}`;
 }
@@ -1225,7 +1226,7 @@ ${M.stale.length?`<tr><td>Güncel değil</td><td class="warn">${esc(M.stale.join
 </table><div class="note">Bu kontrol kararı değiştirmez; yalnızca düzeltilmiş tahmini skoru etkiler.</div></div>`:"";
 const O=caiData.learningOverall;
 const engRow=(name,a,b)=>`<tr><td>${name}</td><td class="num">${a}</td><td class="num">${b}</td></tr>`;
-const learnHtml=L&&L.testNet?`<div><div class="note"><b>Öğrenen motor ve öğrenmesiz motor</b> · walk-forward test, maliyet dahil (komisyon %${L.costs?.feePct} + kayma %${L.costs?.slippagePct}, giriş ve çıkışta) · aynı test mumları ve aynı işlem kuralları</div>
+const learnHtml=L&&L.testNet?`<div><div class="note"><b>Öğrenen motor ve öğrenmesiz motor</b> · walk-forward test, maliyet sonrası (net) (komisyon %${L.costs?.feePct} + kayma %${L.costs?.slippagePct}, giriş ve çıkışta) · aynı test mumları ve aynı işlem kuralları</div>
 <div class="scroll"><table class="compact"><thead><tr><th></th><th class="num">Öğrenen</th><th class="num">Öğrenmesiz</th></tr></thead><tbody>
 ${engRow("İşlem sayısı",L.testNet.closed,L.baselineNet.closed)}
 ${engRow("Kazanma oranı",pctTxt(L.testNet.winRate),pctTxt(L.baselineNet.winRate))}
@@ -1237,7 +1238,7 @@ ${engRow("Ort. maliyet",rTxt(-L.testNet.avgCostR),rTxt(-L.baselineNet.avgCostR))
 <div class="note"><b class="${L.comparison?.status==="BETTER"?"green":L.comparison?.status==="INSUFFICIENT"||L.comparison?.status==="NOT_SIGNIFICANT"?"warn":"red"}">${esc(L.comparison?.label||"—")}</b>${L.comparison?.diffAvgR!==null&&L.comparison?.diffAvgR!==undefined?` · fark ${rTxt(L.comparison.diffAvgR)} / işlem`:""} · ${esc(L.testNet.sampleLabel)}</div>
 <div class="note">Veri sızıntısı kontrolü: ${L.integrity?(L.integrity.ok?`<span class="green">geçti</span> (${L.integrity.folds} dönem; eğitim işlemlerinin hepsi test döneminden önce kapandı)`:'<span class="red">BAŞARISIZ</span>'):"—"} · Skor dilimleri: <span class="${L.calibration?.calibrated?"green":"warn"}">${esc(L.calibration?.label||(L.calibration?.calibrated?"kalibre":"KALİBRE EDİLMEDİ"))}</span></div>
 ${L.mtf?`<div class="note">15m işlemleri 1h trendine göre (öğrenmesiz motor, yalnızca rapor): destekleyen ${caiNetLine(L.mtf.SUPPORT)} · yatay ${caiNetLine(L.mtf.NEUTRAL)} · ters ${caiNetLine(L.mtf.AGAINST)}</div>`:""}
-${O?`<div class="note">Tüm grafikler toplamı: öğrenen ${caiNetLine(O.learned)} · öğrenmesiz ${caiNetLine(O.baseline)} · <b>${esc(O.comparison.label)}</b></div>`:""}</div>`:`<div><div class="note"><b>Öğrenen motor ve öğrenmesiz motor</b> · maliyetli karşılaştırma bir sonraki öğrenme çalıştırmasında oluşacak</div></div>`;
+${O?`<div class="note">Tüm grafikler toplamı (net): öğrenen ${caiNetLine(O.learned)} · öğrenmesiz ${caiNetLine(O.baseline)} · <b>${esc(O.comparison.label)}</b>${O.learned.maxDrawdownR===null?` · <span class="warn">toplam maks. düşüş ${esc(O.learned.maxDrawdownNote||"hesaplanamadı")}</span>`:` <small>(maks. düşüş: ${esc(O.learned.maxDrawdownNote||"")})</small>`}</div>`:""}</div>`:`<div><div class="note"><b>Öğrenen motor ve öğrenmesiz motor</b> · maliyetli karşılaştırma bir sonraki öğrenme çalıştırmasında oluşacak</div></div>`;
 const wHtml=`<div><div class="note"><b>Veri kalitesi uyarıları</b></div>${R.warnings.length?`<ul class="reasons">${R.warnings.map(w=>`<li class="${w.level==="error"?"red":w.level==="warn"?"warn":"muted"}">${esc(w.text)}</li>`).join("")}</ul>`:'<div class="note green">Uyarı yok</div>'}</div>`;
 const pl=list=>list.length?list.map(p=>esc(p.label)+(p.status?` <small>(${esc(p.status)})</small>`:p.math?` <small>(matematik ${esc(p.math)}, görsel ${esc(p.vision)})</small>`:"")).join(", "):"—";
 const dHtml=D?`<div class="cai-wide"><div class="note"><b>Karar uyuşmazlığı nedeni</b>${D.historical?' · <span class="warn">eski muma ait (o anki rapor)</span>':""} · ${D.differs?'<span class="warn">motorlar farklı</span>':'<span class="green">motorlar uyumlu</span>'} · ${esc(D.rule)}</div>
@@ -1298,13 +1299,14 @@ const learnHtml=L?`
 <table class="compact">
 <tr><td>Veri seti</td><td>${L.candles} kapanmış mum (${dateTR(L.from)} – ${dateTR(L.to)}) · ${L.dataset.labeled} etiketli satır · ufuk ${L.dataset.horizonBars} mum</td></tr>
 <tr><td>Kronolojik ayrım</td><td>eğitim ${L.dataset.train.n} (${dateTR(L.dataset.train.from)} – ${dateTR(L.dataset.train.to)}) · test ${L.dataset.test.n} (${dateTR(L.dataset.test.from)}'den) · ${L.dataset.embargoBars} mum boşluk</td></tr>
-<tr><td>Walk-forward test</td><td>${caiStatsLine(L.test)}</td></tr>
-<tr><td>Öğrenmesiz motor</td><td>${caiStatsLine(L.baseline)}</td></tr>
+<tr><td>Walk-forward test <small>(maliyetsiz, brüt)</small></td><td>${caiStatsLine(L.test)}</td></tr>
+<tr><td>Öğrenmesiz motor <small>(maliyetsiz, brüt)</small></td><td>${caiStatsLine(L.baseline)}</td></tr>
+${L.testNet?`<tr><td>Maliyet sonrası (net)</td><td>öğrenen ${caiNetLine(L.testNet)}<br>öğrenmesiz ${caiNetLine(L.baselineNet)}</td></tr>`:""}
 <tr><td>Başarılı / başarısız</td><td><span class="green">${L.successful}</span> / <span class="red">${L.failed}</span>${L.flat?` · ${L.flat} başa baş`:""}</td></tr>
 <tr><td>Bozulma izleme</td><td class="${L.drift.status==="DEGRADED"?"red":L.drift.status==="STABLE"?"green":"muted"}">${esc(L.drift.label)}${L.drift.detail?` <small>${esc(L.drift.detail)}</small>`:""}</td></tr>
-<tr><td>Çalıştırmalar arası</td><td class="${c.runDrift.status==="DEGRADED"?"red":c.runDrift.status==="STABLE"?"green":"muted"}">${esc(c.runDrift.label)} <small>(${c.runDrift.runs} çalıştırma)</small></td></tr>
+<tr><td>Çalıştırmalar arası</td><td class="${c.runDrift.status==="DEGRADED"?"red":c.runDrift.status==="STABLE"?"green":"muted"}">${esc(c.runDrift.label)} <small>(${c.runDrift.runs} çalıştırma${c.runDrift.basis?", "+esc(c.runDrift.basis):""})</small></td></tr>
 </table>
-<div class="note">Dönemler: ${L.folds.map(f=>`#${f.fold} ${f.test.closed} işlem ${f.test.closed?pctTxt(f.test.winRate)+" "+rTxt(f.test.avgR):""} (eşik ${f.threshold}${f.blocked.length?", filtre "+f.blocked.length:""})`).join(" · ")||"—"}</div>
+<div class="note">Dönemler (brüt): ${L.folds.map(f=>`#${f.fold} ${f.test.closed} işlem ${f.test.closed?pctTxt(f.test.winRate)+" "+rTxt(f.test.avgR):""} (eşik ${f.threshold}${f.blocked.length?", filtre "+f.blocked.length:""})`).join(" · ")||"—"}</div>
 <div class="note">Skor dilimlerine göre test sonucu ${L.calibration.calibrated?"":"<span class=\"warn\">(kalibre değil: her dilimde en az "+L.calibration.minN+" işlem gerekir)</span>"}: ${L.calibration.buckets.map(b=>`${b.from}–${b.to}: ${b.n?pctTxt(b.winRate)+" ("+b.n+")":"—"}`).join(" · ")}</div>
 ${L.patterns.length?`<div class="scroll"><table class="compact"><thead><tr><th>Formasyon → sonraki ${L.dataset.horizonBars} mum</th><th class="num">Eğitim n · isabet · ort. ATR</th><th class="num">Test n · isabet · ort. ATR</th></tr></thead><tbody>${L.patterns.map(p=>`<tr><td>${esc(p.label)}</td><td class="num">${p.train.n} · ${pctTxt(p.train.hitRate)} · ${p.train.avgMoveAtr??"—"}</td><td class="num">${p.test.n} · ${pctTxt(p.test.hitRate)} · ${p.test.avgMoveAtr??"—"}</td></tr>`).join("")}</tbody></table></div>`:""}
 ${L.lastFailed.length||L.lastSuccessful.length?`<div class="note">Son başarılı: ${L.lastSuccessful.map(t=>`${dateTR(t.time+1)} ${t.dir} ${rTxt(t.r)}`).join(" · ")||"—"}<br>Son başarısız: ${L.lastFailed.map(t=>`${dateTR(t.time+1)} ${t.dir} ${rTxt(t.r)}`).join(" · ")||"—"}</div>`:""}`

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { BlobsServer } from "@netlify/blobs/server";
 import { TIMEFRAMES, fmtPrice } from "../public/js/engine.js";
 import { DECISION_RULES, PATTERN_LABEL, STATUS_TR, TREND_TR, analyzeAt, buildContext, decide, summarizeChart } from "../public/js/chart-patterns.js";
-import { COSTS, MIN_RELIABLE_N, buildDataset, calibration, compareEngines, htfTrendAt, learnCombo, netStats, simulateTrades, tradeCostR, walkForward } from "../public/js/chart-learning.js";
+import { COSTS, MIN_RELIABLE_N, buildDataset, calibration, compareEngines, datasetTable, htfSeries, htfTrendAt, learnCombo, learnFromTrades, maxDrawdown, mtfBreakdown, netSeries, netStats, simulateTrades, tradeCostR, walkForward } from "../public/js/chart-learning.js";
 import { parseVisionResponse } from "../public/js/chart-vision.js";
 import * as rel from "../public/js/chart-reliability.js";
 import { candle, klineRows, randomCandles, warmup, zigzag } from "./chart-helpers.mjs";
@@ -218,10 +218,47 @@ test("same candle timestamp and close: GÜNCEL; older candle: ESKİ VERİ; image
   assert.equal(newer.status, "MISMATCH");
   // Math analysis behind too: Vision on the math candle but not the newest closed one → ESKİ VERİ.
   assert.equal(rel.visionDataCheck(mathAt(OPEN - 900_000), visionAt(OPEN - 900_000, { data: { imageTo: OPEN - 1, lastClose: 100 } }), "15m", NOW).status, "STALE");
-  // Older stored results without the new fields: unknown checks are neutral, not a mismatch.
+  // Results without the data-check fields (stored before PR #15) cannot be verified → never current.
   const legacy = visionAt(OPEN, { readClose: undefined, lastCandle: undefined, volume: undefined });
-  assert.equal(rel.visionDataCheck(mathAt(), legacy, "15m", NOW).status, "CURRENT");
+  const lg = rel.visionDataCheck(mathAt(), legacy, "15m", NOW);
+  assert.equal(lg.status, "MISMATCH");
+  assert.equal(lg.current, false);
+  assert.match(lg.checks.find((c) => c.key === "readClose").detail, /eski kayıt/);
+  // An old candle without those fields stays ESKİ VERİ (history), also not current.
+  assert.equal(rel.visionDataCheck(mathAt(), visionAt(OPEN - 900_000, { readClose: undefined, lastCandle: undefined, volume: undefined }), "15m", NOW).status, "STALE");
   assert.equal(rel.visionDataCheck(mathAt(), { ok: false }, "15m", NOW).status, "NONE");
+});
+
+test("Vision AI fields: missing or invalid last_close / last_candle / volume → VERİ UYUŞMAZLIĞI with the reason, never current", () => {
+  const range = { min: 95, max: 106 };
+  const answer = (extra = {}) => ({ trend: "SIDEWAYS", patterns: [], support: [], resistance: [], bias: "LONG", confidence: 60, summary: "x", last_close: 100, last_candle: "green", volume: "HIGH", ...extra });
+  const run = (extra) => {
+    const parsed = parseVisionResponse(JSON.stringify(answer(extra)), range);
+    return { parsed, check: rel.visionDataCheck(mathAt(), { ...parsed, candleOpenTime: OPEN, candleCloseTime: OPEN + 899_999, data: { imageTo: OPEN + 899_999, lastClose: 100, mathClose: 100, lastCandleDir: 1 } }, "15m", NOW) };
+  };
+  const good = run({});
+  assert.deepEqual(good.parsed.fieldIssues, []);
+  assert.equal(good.check.status, "CURRENT");
+  const cases = [
+    [{ last_close: undefined }, "last_close", "MISSING", "readClose", /eksik/],
+    [{ last_close: null }, "last_close", "MISSING", "readClose", /eksik/],
+    [{ last_close: "abc" }, "last_close", "INVALID", "readClose", /geçersiz/],
+    [{ last_close: 5 }, "last_close", "INVALID", "readClose", /geçersiz/], // outside the drawn price range
+    [{ last_candle: undefined }, "last_candle", "MISSING", "lastCandle", /eksik/],
+    [{ last_candle: "blue" }, "last_candle", "INVALID", "lastCandle", /geçersiz/],
+    [{ volume: undefined }, "volume", "MISSING", "volumeField", /eksik/],
+    [{ volume: "LOTS" }, "volume", "INVALID", "volumeField", /geçersiz/],
+  ];
+  for (const [extra, field, issue, key, re] of cases) {
+    const { parsed, check } = run(extra);
+    assert.deepEqual(parsed.fieldIssues, [{ field, issue }], JSON.stringify(extra));
+    assert.equal(check.status, "MISMATCH", JSON.stringify(extra));
+    assert.equal(check.label, "VERİ UYUŞMAZLIĞI");
+    assert.equal(check.current, false);
+    const c = check.checks.find((x) => x.key === key);
+    assert.equal(c.ok, false);
+    assert.match(c.detail, re);
+  }
 });
 
 test("disagreement report: math BEKLE vs Vision LONG, both sideways, no volume, R/R 0.65 — every question answered", () => {
@@ -396,6 +433,75 @@ test("calibration: KALİBRE EDİLMEDİ kept for every bucket below 30 trades (ne
   assert.equal(c.label, "KALİBRE EDİLMEDİ");
   assert.deepEqual(c.uncalibrated, ["0–40", "40–55", "55–70", "70–100"]);
   assert.equal(c.buckets.find((b) => b.from === 70).avgR, 0, "net R used");
+});
+
+test("chart-learning: one definition each (learnFromTrades avg, calibration wins, walkForward return, learnCombo)", () => {
+  const f = src("public/js/chart-learning.js");
+  const body = (name) => f.slice(f.indexOf(`export function ${name}(`), f.indexOf("\nexport function", f.indexOf(`export function ${name}(`) + 1));
+  assert.equal((f.match(/export function learnCombo\(/g) ?? []).length, 1);
+  assert.equal((body("learnFromTrades").match(/const avg\b/g) ?? []).length, 1);
+  assert.equal((body("calibration").match(/const wins\b/g) ?? []).length, 1);
+  const wf = body("walkForward");
+  assert.equal((wf.match(/return \{\s*insufficient: false/g) ?? []).length, 1, "a single final return");
+  assert.match(wf, /return \{\s*insufficient: false,\s*folds,\s*picked,\s*baseline,\s*trades,\s*integrity:/);
+  // The returned object really carries the integrity check and the new per-fold fields.
+  const r = walkForward(CS, DS.analyses, "BTC", "15m");
+  assert.deepEqual(Object.keys(r), ["insufficient", "folds", "picked", "baseline", "trades", "integrity"]);
+  assert.equal(r.integrity.folds.length, r.folds.length);
+  for (const fo of r.folds) for (const k of ["test", "baseline", "testNet", "baselineNet", "windowTrades"]) assert.ok(k in fo, k);
+});
+
+test("gross and net statistics stay apart: gross = engine R, net = gross − costs; learning uses net", () => {
+  const r = learnCombo(CS, "SOL", "15m", 1);
+  const w = r.walkForward;
+  const wf = walkForward(CS, DS.analyses, "SOL", "15m");
+  const closed = wf.picked.filter((t) => t.rec.status !== "OPEN");
+  const gross = closed.reduce((a, t) => a + t.rec.r, 0);
+  const cost = closed.reduce((a, t) => a + t.costR, 0);
+  assert.ok(Math.abs(w.test.sumR - gross) < 1e-3, "gross statistics use the engine's R (as before PR #15)");
+  assert.ok(Math.abs(w.testNet.sumR - (gross - cost)) < 1e-3, "net = gross − costs");
+  assert.equal(w.test.closed, w.testNet.closed);
+  assert.ok(!("maxDrawdownR" in w.test) && "maxDrawdownR" in w.testNet, "new fields only in the net block");
+  // Learning ranks thresholds by net R: a trade that wins 0.2R gross but costs 0.3R counts as a loss.
+  const T = (i, conf, gross, cost) => ({ i, closeIndex: i, confidence: conf, pattern: "X", costR: cost, netR: gross - cost, rec: { status: "SL", r: gross } });
+  const tr = [...[1, 2, 3, 4, 5].map((i) => T(i * 10, 30, 0.2, 0.3)), ...[6, 7, 8, 9, 10].map((i) => T(i * 10, 65, 0.5, 0.1))];
+  assert.equal(learnFromTrades(tr).threshold, 40);
+  assert.equal(learnFromTrades(tr).trainAvgR, 0.4);
+  // Series for pooling: closed trades only, in close order, net R.
+  const series = w.testSeries;
+  assert.equal(series.length, w.testNet.closed);
+  for (let k = 1; k < series.length; k++) assert.ok(series[k][0] >= series[k - 1][0]);
+  assert.equal(maxDrawdown(series.map((x) => x[1])), w.testNet.maxDrawdownR);
+  assert.deepEqual(netSeries([{ rec: { status: "OPEN", closedAt: null }, netR: null }]), []);
+});
+
+test("1h → 15m: chronological, no look-ahead — changing later 1h candles never changes earlier 15m groupings", () => {
+  const H = 3_600_000;
+  const start15 = 1_700_000_000_000 - (1_700_000_000_000 % H);
+  const cs15 = randomCandles(1400, { seed: 21, start: start15 });
+  const cs1h = randomCandles(700, { seed: 9, tf: H, start: start15 - 400 * H });
+  const series = htfSeries(datasetTable(buildDataset(cs1h, "1h").rows), H);
+  for (let k = 1; k < series.length; k++) assert.ok(series[k][0] > series[k - 1][0], "oldest first");
+  for (const [closeTime] of series) assert.equal((closeTime + 1) % H, 0, "1h close times");
+  // A 15m candle sees the 1h trend of the last 1h candle closed by its own close — never a later one.
+  const t15 = cs15[800].closeTime;
+  const used = series.filter(([ct]) => ct <= t15).pop();
+  assert.equal(htfTrendAt(series, t15), used[1]);
+  assert.ok(used[0] <= t15 && !series.some(([ct]) => ct > used[0] && ct <= t15));
+  // Rewrite every 1h candle that closes after the 15m candle at index 800.
+  const cut = cs1h.findIndex((c) => c.closeTime > t15);
+  const changed = cs1h.map((c, i) => (i < cut ? c : { ...c, open: c.open * 1.2, high: c.high * 1.25, low: c.low * 1.15, close: c.close * (i % 2 ? 1.3 : 0.9) }));
+  const series2 = htfSeries(datasetTable(buildDataset(changed, "1h").rows), H);
+  assert.deepEqual(series2.filter(([ct]) => ct <= t15), series.filter(([ct]) => ct <= t15), "1h trends up to the 15m close unchanged");
+  assert.notDeepEqual(series2, series, "later 1h trends did change");
+  const ds15 = buildDataset(cs15, "15m");
+  const trades = simulateTrades(cs15, ds15.analyses, "BTC", "15m").filter((t) => t.rec.time <= t15);
+  const group = (srs) => trades.map((t) => htfTrendAt(srs, t.rec.time));
+  assert.ok(trades.length > 0);
+  assert.deepEqual(group(series2), group(series), "earlier 15m trades keep their 1h grouping");
+  assert.ok(mtfBreakdown(trades, series));
+  // runLearning uses this same helper.
+  assert.match(src("netlify/lib/chart-ai.mts"), /if \(tf === "1h"\) htf = htfSeries\(table, ms\);/);
 });
 
 // ---------------------------------------------------------------------------
@@ -588,6 +694,38 @@ test("history preserved: existing records untouched; Vision and learning histori
   for (const [k, v] of Object.entries(existing)) assert.deepEqual(await store.readJSON(k, null, true), v, `${k} unchanged`);
   // No delete call in the chart-AI server code or the shared modules it uses.
   for (const f of ["netlify/lib/chart-ai.mts", "public/js/chart-learning.js", "public/js/chart-reliability.js", "public/js/chart-vision.js"]) assert.doesNotMatch(src(f), /\.delete\(|deleteBlob|removeItem/, f);
+});
+
+test("pooledNet: maximum drawdown on one chronological equity curve; missing series → null with an explicit note", () => {
+  const A = { closed: 3, wins: 1, losses: 2, sumR: -1, sumSq: 3 };
+  const B = { closed: 2, wins: 2, losses: 0, sumR: 2, sumSq: 2 };
+  // A: t1 +1, t3 −1, t5 −1; B: t2 +1, t4 +1 → in time order equity 1, 2, 1, 2, 1 → drawdown 1.
+  const p = lib.pooledNet([A, B], [[[1, 1], [3, -1], [5, -1]], [[2, 1], [4, 1]]]);
+  assert.equal(p.closed, 5);
+  assert.equal(p.sumR, 1);
+  assert.equal(p.maxDrawdownR, 1);
+  assert.match(p.maxDrawdownNote, /kapanış zamanı sırasıyla/);
+  // Per chart separately the drawdown would be 2 (A); pooling in time order is what is reported.
+  assert.equal(maxDrawdown([1, -1, -1]), 2);
+  const missing = lib.pooledNet([A, B], [[[1, 1], [3, -1], [5, -1]], null]);
+  assert.equal(missing.maxDrawdownR, null);
+  assert.match(missing.maxDrawdownNote, /hesaplanamadı/);
+  assert.equal(lib.pooledNet([A, B], [[[1, 1]], [[2, 1], [4, 1]]]).maxDrawdownR, null, "incomplete series is not used");
+  assert.equal(lib.pooledNet([null]), null);
+});
+
+test("run drift: net runs are only compared with net runs; older gross runs stay in history but are not mixed in", () => {
+  const H = (avgR, netAvgR) => ({ combos: { "BTC-15m": { closed: 10, avgR, ...(netAvgR === undefined ? {} : { netAvgR }) } } });
+  const gross = [H(0.5), H(0.5), H(0.5)];
+  assert.equal(lib.runDrift(gross, "BTC-15m").basis, "brüt");
+  assert.equal(lib.runDrift(gross, "BTC-15m").status, "STABLE");
+  const mixed = [...gross, H(0.4, -0.2)];
+  const d = lib.runDrift(mixed, "BTC-15m");
+  assert.equal(d.basis, "net");
+  assert.equal(d.status, "INSUFFICIENT", "one net run is not compared with gross runs");
+  const d2 = lib.runDrift([...mixed, H(0.4, -0.1), H(0.4, -0.15)], "BTC-15m");
+  assert.equal(d2.runs, 3);
+  assert.equal(d2.status, "STABLE");
 });
 
 // ---------------------------------------------------------------------------

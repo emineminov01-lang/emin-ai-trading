@@ -278,7 +278,9 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
   const exp = expectedOpen(tf, now);
   const vd = vision.data ?? {};
   const same = !!math && vision.candleOpenTime === math.openTime;
-  const refClose = same ? math.close : Number.isFinite(vd.mathClose) ? vd.mathClose : vd.lastClose ?? null;
+  // Binance reference of the Vision AI candle: the current math analysis when it is the same candle, otherwise
+  // what was stored for that candle when the Vision AI ran.
+  const refClose = same ? math.close : Number.isFinite(vd.mathClose) ? vd.mathClose : null;
   const refDir = same && math.candle ? sign(math.candle.close - math.candle.open) : Number.isFinite(vd.lastCandleDir) ? vd.lastCandleDir : null;
   const checks = [];
   const add = (key, label, ok, detail) => checks.push({ key, label, ok, detail });
@@ -287,20 +289,25 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
   if (Number.isFinite(vd.imageTo)) {
     const imgOpen = vd.imageTo + 1 - ms;
     add("imageEnd", "Görüntünün son mumu", imgOpen === vision.candleOpenTime, imgOpen === vision.candleOpenTime ? "görüntü analiz edilen mumda bitiyor" : "görüntünün son mumu analiz edilen mum değil");
-  } else add("imageEnd", "Görüntünün son mumu", null, "eski kayıt: görüntü aralığı saklanmamış");
+  } else add("imageEnd", "Görüntünün son mumu", false, "eski kayıt: görüntü aralığı saklanmamış — doğrulanamadı");
+  // A check that cannot be verified (field missing, invalid or not stored) fails: the result is then
+  // VERİ UYUŞMAZLIĞI and never shown as a current signal.
+  const issue = (field) => (vision.fieldIssues ?? []).find((x) => x.field === field)?.issue ?? null;
+  const why = (field, legacy) => (issue(field) === "INVALID" ? "görsel AI geçersiz değer verdi" : issue(field) === "MISSING" ? "görsel AI bu alanı vermedi (eksik)" : legacy ? "eski kayıt: bu alan saklanmamış, doğrulanamadı" : "doğrulanamadı");
   if (Number.isFinite(vd.lastClose) && Number.isFinite(refClose)) {
     const ok = Math.abs(vd.lastClose - refClose) <= Math.abs(refClose) * 1e-9;
     add("imageClose", "Görüntü kapanışı = Binance", ok, `görüntü ${fmtPrice(vd.lastClose)}, Binance ${fmtPrice(refClose)}`);
-  } else add("imageClose", "Görüntü kapanışı = Binance", null, "karşılaştırılacak kapanış yok");
+  } else add("imageClose", "Görüntü kapanışı = Binance", false, "karşılaştırılacak kapanış yok — doğrulanamadı");
   if (Number.isFinite(vision.readClose) && Number.isFinite(refClose)) {
     const diff = Math.abs(vision.readClose - refClose) / refClose;
     add("readClose", "Görsel AI'nin okuduğu kapanış", diff <= CLOSE_TOLERANCE, `okunan ${fmtPrice(vision.readClose)}, Binance ${fmtPrice(refClose)} (fark %${(diff * 100).toFixed(2)}; en fazla %${(CLOSE_TOLERANCE * 100).toFixed(1)})`);
-  } else add("readClose", "Görsel AI'nin okuduğu kapanış", null, vision.readClose === undefined ? "eski kayıt: görsel AI kapanış okumadı" : "görsel AI kapanış fiyatını okuyamadı");
+  } else add("readClose", "Görsel AI'nin okuduğu kapanış", false, `last_close: ${why("last_close", vision.readClose === undefined)}`);
   if (vision.lastCandle && refDir !== null) {
     const vDir = vision.lastCandle === "UP" ? 1 : vision.lastCandle === "DOWN" ? -1 : 0;
     add("lastCandle", "Son mum yönü", vDir === refDir || refDir === 0 || vDir === 0, `görsel AI ${vision.lastCandle === "UP" ? "yeşil" : vision.lastCandle === "DOWN" ? "kırmızı" : "nötr"}, Binance ${refDir > 0 ? "yeşil" : refDir < 0 ? "kırmızı" : "nötr"}`);
-  } else add("lastCandle", "Son mum yönü", null, "karşılaştırılamadı");
-  const dataKeys = ["sameCandle", "imageEnd", "imageClose", "readClose", "lastCandle"];
+  } else add("lastCandle", "Son mum yönü", false, vision.lastCandle ? "Binance mum yönü bilinmiyor — doğrulanamadı" : `last_candle: ${why("last_candle", vision.lastCandle === undefined)}`);
+  add("volumeField", "Görsel AI hacim yorumu", !!VISION_VOLUME_TR[vision.volume], VISION_VOLUME_TR[vision.volume] ? `${VISION_VOLUME_TR[vision.volume]} (geçerli)` : `volume: ${why("volume", vision.volume === undefined)}`);
+  const dataKeys = ["sameCandle", "imageEnd", "imageClose", "readClose", "lastCandle", "volumeField"];
   const mismatch = checks.some((c) => dataKeys.includes(c.key) && c.ok === false && !(c.key === "sameCandle" && vision.candleOpenTime < (math?.openTime ?? 0)));
   const older = vision.candleOpenTime < exp || (!!math && vision.candleOpenTime < math.openTime);
   const newer = vision.candleOpenTime > exp || (!!math && vision.candleOpenTime > math.openTime);

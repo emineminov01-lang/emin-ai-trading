@@ -200,14 +200,7 @@ export function netStats(trades, minN = MIN_RELIABLE_N) {
   const mean = n ? sum / n : null;
   const sd = n > 1 ? Math.sqrt(Math.max(0, (sumSq - n * mean * mean) / (n - 1))) : null;
   const se = sd !== null ? sd / Math.sqrt(n) : null;
-  let eq = 0;
-  let peak = 0;
-  let dd = 0;
-  for (const r of rs) {
-    eq += r;
-    peak = Math.max(peak, eq);
-    dd = Math.max(dd, peak - eq);
-  }
+  const dd = maxDrawdown(rs);
   const p = n ? wins / n : null;
   const z = 1.96;
   const wilson = n
@@ -227,12 +220,33 @@ export function netStats(trades, minN = MIN_RELIABLE_N) {
     sumR: round(sum, 3),
     sumSq: round(sumSq, 4),
     se: se === null ? null : round(se, 4),
-    maxDrawdownR: round(dd, 3),
+    maxDrawdownR: dd,
     avgCostR: costs.length ? round(costs.reduce((a, b) => a + b, 0) / costs.length, 4) : null,
     sufficient: n >= minN,
     minN,
     sampleLabel: n >= minN ? "yeterli örneklem" : `YETERSİZ ÖRNEKLEM (${n} < ${minN} işlem) — güvenilir başarı değildir`,
   };
+}
+
+// [closedAt, netR] of closed trades, oldest close first.
+export function netSeries(trades) {
+  return trades
+    .filter((t) => t.rec.status !== "OPEN" && Number.isFinite(tradeR(t)) && Number.isFinite(t.rec.closedAt))
+    .map((t) => [t.rec.closedAt, tradeR(t)])
+    .sort((a, b) => a[0] - b[0]);
+}
+
+// Maximum drawdown (in R) of the equity curve of results taken in the given order.
+export function maxDrawdown(rs) {
+  let eq = 0;
+  let peak = 0;
+  let dd = 0;
+  for (const r of rs) {
+    eq += r;
+    peak = Math.max(peak, eq);
+    dd = Math.max(dd, peak - eq);
+  }
+  return round(dd, 3);
 }
 
 // Learned engine vs non-learning engine (net results). "Better" only with enough trades on both sides and an
@@ -386,6 +400,15 @@ export function htfTrendAt(htf, t) {
   return best;
 }
 
+// Higher-timeframe trend series from that timeframe's dataset table (datasetTable): one [closeTime, trend] per
+// closed candle, oldest first. Each trend comes from analyzeAt on candles 0..i only, and is usable from that
+// candle's close on (htfTrendAt), so a 15m candle never sees a 1h candle that had not closed yet.
+export function htfSeries(table, tfMs) {
+  const iOpen = table.columns.indexOf("openTime");
+  const iTrend = table.columns.indexOf("trend");
+  return table.rows.map((r) => [r[iOpen] + tfMs - 1, r[iTrend]]).sort((a, b) => a[0] - b[0]);
+}
+
 // Report only (never a filter, never tuned): net results of the non-learning engine's trades split by whether
 // the 1h trend at the signal candle supported, was sideways or went against the trade direction.
 export function mtfBreakdown(trades, htf) {
@@ -429,6 +452,10 @@ export function learnCombo(candles, symbol, tf, now = Date.now(), opts = {}) {
       testNet: netStats(wf.picked),
       baselineNet: netStats(wf.baseline),
       comparison: compareEngines(netStats(wf.picked), netStats(wf.baseline)),
+      // Closed net trades as [closedAt, netR] in close order: lets the server pool all charts into one
+      // chronological equity curve (pooled maximum drawdown).
+      testSeries: netSeries(wf.picked),
+      baselineSeries: netSeries(wf.baseline),
       integrity: wf.integrity ?? null,
       costs: { ...COSTS, note: "işlem başına giriş ve çıkışta komisyon + kayma" },
       mtf: tf === "15m" && opts.htf ? mtfBreakdown(wf.baseline, opts.htf) : null,

@@ -13,7 +13,7 @@
 //   chart-ai/dataset/SYM-TF       training dataset table of the latest learning run
 import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../public/js/engine.js";
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
-import { compareEngines, learnCombo, recordDecision } from "../../public/js/chart-learning.js";
+import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
 import { compareAnalyses } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
@@ -263,7 +263,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       const w = work[comboKey(rec.symbol, rec.tf)];
       if (!w) continue;
       const v = await visionFor(rec.symbol, rec.tf, w.candles, w.a, now, false, w.data);
-      rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null } : { error: v.error };
+      rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null, dataStatus: v.dataCheck?.status ?? null } : { error: v.error };
     }
   }
   await writeJSON(DOC_KEY, doc);
@@ -295,7 +295,7 @@ export async function runLearning(now = Date.now()) {
           const v = validateCandles(raw, ms, now);
           if (!v.ok) throw new Error("geçmiş mum verisi yetersiz");
           const { table, ...report } = learnCombo(v.candles, symbol, tf, now, { htf: tf === "15m" ? htf : null });
-          if (tf === "1h") htf = table.rows.map((r: any[]) => [r[0] + ms - 1, r[5]]);
+          if (tf === "1h") htf = htfSeries(table, ms);
           await writeJSON(`chart-ai/dataset/${key}`, { generatedAt: now, symbol, tf, ...table });
           combos[key] = { ...report, dataIssues: v.issues.length };
         } catch (e: any) {
@@ -331,14 +331,18 @@ export async function readLearningHistory(now = Date.now(), months = 2) {
 }
 
 // Drift across learning runs: latest run's walk-forward avg R vs the average of earlier runs.
+// Runs since PR #15 carry net results (learning on net R); those are only compared with each other. Older runs
+// (gross, kept unchanged in the history) are compared with each other only while no net run exists.
 export function runDrift(history: any[], key: string) {
-  const pts = history.map((h) => h.combos?.[key]).filter((x) => x && x.closed >= 5 && Number.isFinite(x.avgR));
-  if (pts.length < 3) return { status: "INSUFFICIENT", label: "YETERSİZ VERİ", runs: pts.length };
+  const all = history.map((h) => h.combos?.[key]).filter((x) => x && x.closed >= 5);
+  const net = all.filter((x) => Number.isFinite(x.netAvgR)).map((x) => ({ ...x, avgR: x.netAvgR }));
+  const pts = net.length ? net : all.filter((x) => Number.isFinite(x.avgR));
+  if (pts.length < 3) return { status: "INSUFFICIENT", label: "YETERSİZ VERİ", runs: pts.length, basis: net.length ? "net" : "brüt" };
   const last = pts[pts.length - 1];
   const prev = pts.slice(0, -1);
   const avg = prev.reduce((s, p) => s + p.avgR, 0) / prev.length;
   const degraded = last.avgR - avg <= -0.5;
-  return { status: degraded ? "DEGRADED" : "STABLE", label: degraded ? "BOZULMA VAR" : "STABİL", runs: pts.length, lastAvgR: last.avgR, prevAvgR: Number(avg.toFixed(3)) };
+  return { status: degraded ? "DEGRADED" : "STABLE", label: degraded ? "BOZULMA VAR" : "STABİL", runs: pts.length, lastAvgR: last.avgR, prevAvgR: Number(avg.toFixed(3)), basis: net.length ? "net" : "brüt" };
 }
 
 // ---------------------------------------------------------------------------
@@ -375,12 +379,16 @@ function learningSummary(r: any) {
     integrity: r.walkForward?.integrity ? { ok: r.walkForward.integrity.ok, folds: r.walkForward.integrity.folds?.length ?? 0, trainInTest: (r.walkForward.integrity.folds ?? []).reduce((s: number, f: any) => s + f.trainInTest, 0) } : null,
     costs: r.walkForward?.costs ?? null,
     mtf: r.walkForward?.mtf ?? null,
+    testSeries: r.walkForward?.testSeries ?? null,
+    baselineSeries: r.walkForward?.baselineSeries ?? null,
     foldsNet: (r.walkForward?.folds ?? []).map((f: any) => ({ fold: f.fold, test: f.testNet ? { closed: f.testNet.closed, avgR: f.testNet.avgR, sumR: f.testNet.sumR } : null, baseline: f.baselineNet ? { closed: f.baselineNet.closed, avgR: f.baselineNet.avgR, sumR: f.baselineNet.sumR } : null })),
   };
 }
 
-// All coins/timeframes pooled (net, closed trades): more trades than any single chart. Drawdown is per chart only.
-function pooledNet(list: any[]) {
+// All coins/timeframes pooled (net, closed trades): more trades than any single chart. The maximum drawdown is
+// computed on one equity curve of every chart's closed trades in close-time order (1R risk per trade). When a
+// chart's report has no trade series (made before PR #15) the drawdown is not computed and this is said plainly.
+export function pooledNet(list: any[], series: any[] = []) {
   const ok = list.filter(Boolean);
   if (!ok.length) return null;
   const n = ok.reduce((s, x) => s + x.closed, 0);
@@ -390,7 +398,23 @@ function pooledNet(list: any[]) {
   const mean = n ? sum / n : null;
   const sd = n > 1 && mean !== null ? Math.sqrt(Math.max(0, (sumSq - n * mean * mean) / (n - 1))) : null;
   const r3 = (x: number | null) => (x === null || !Number.isFinite(x) ? null : Number(x.toFixed(3)));
-  return { closed: n, wins, losses: ok.reduce((s, x) => s + x.losses, 0), winRate: n ? r3(wins / n) : null, avgR: r3(mean), sumR: r3(sum), se: sd === null ? null : Number((sd / Math.sqrt(n)).toFixed(4)), maxDrawdownR: null, sufficient: n >= 30, charts: ok.length };
+  const charts = list.map((x, k) => (x ? series[k] : null)).filter((_, k) => !!list[k]);
+  const complete = charts.length === ok.length && charts.every((sr: any, k: number) => Array.isArray(sr) && sr.length === ok[k].closed);
+  const merged = complete ? charts.flat().sort((a: any, b: any) => a[0] - b[0]) : null;
+  return {
+    closed: n,
+    wins,
+    losses: ok.reduce((s, x) => s + x.losses, 0),
+    winRate: n ? r3(wins / n) : null,
+    avgR: r3(mean),
+    sumR: r3(sum),
+    sumSq: r3(sumSq),
+    se: sd === null ? null : Number((sd / Math.sqrt(n)).toFixed(4)),
+    maxDrawdownR: merged ? maxDrawdown(merged.map((x: any) => x[1])) : null,
+    maxDrawdownNote: merged ? "tüm grafiklerin kapanmış işlemleri kapanış zamanı sırasıyla tek bir sermaye eğrisinde (işlem başına 1R risk)" : "hesaplanamadı: bazı grafiklerin öğrenme raporunda işlem dizisi yok (bir sonraki öğrenme çalıştırmasında oluşur)",
+    sufficient: n >= 30,
+    charts: ok.length,
+  };
 }
 
 // Everything the panel needs to judge how reliable a decision and the Vision AI result are.
@@ -541,8 +565,8 @@ export async function chartView(now = Date.now()) {
   }
   const byTf: Record<string, any> = {};
   for (const tf of Object.keys(TIMEFRAMES)) byTf[tf] = liveStats(all.filter((r) => r.tf === tf));
-  const learnedAll = pooledNet(combos.map((c: any) => c.learning?.testNet));
-  const baseAll = pooledNet(combos.map((c: any) => c.learning?.baselineNet));
+  const learnedAll = pooledNet(combos.map((c: any) => c.learning?.testNet), combos.map((c: any) => c.learning?.testSeries));
+  const baseAll = pooledNet(combos.map((c: any) => c.learning?.baselineNet), combos.map((c: any) => c.learning?.baselineSeries));
   return {
     mode: fresh ? "stored" : "live",
     now,
