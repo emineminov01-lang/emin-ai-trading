@@ -1108,6 +1108,13 @@ const ms=TIMEFRAMES[c.tf];
 if(!c.math||!ms)return null;
 return Math.max(0,Math.round((Math.floor(Date.now()/ms)*ms-ms-c.math.openTime)/ms));
 }
+// A Vision AI result counts as current only for the newest closed candle (checked by the server and again
+// here, because the loaded data can stay on screen). Older results are history and never shown as LONG/SHORT.
+function caiVisionCurrent(c){
+const v=c.vision,ms=TIMEFRAMES[c.tf];
+return !!(v?.ok&&c.visionStatus?.current===true&&ms&&v.candleOpenTime===Math.floor(Date.now()/ms)*ms-ms);
+}
+const CAI_REL={same:"aynı mum",older:"farklı (eski) mum",newer:"farklı (daha yeni) mum",unknown:"mum karşılaştırılamadı"};
 function caiCandleSpan(open,tf,close){
 const end=Number.isFinite(close)?close+1:open+TIMEFRAMES[tf];
 return `${dateTR(open)} – ${hmTR(end)}`;
@@ -1133,8 +1140,9 @@ const conf=m.patterns.filter(p=>p.status==="CONFIRMED"&&p.dir);
 const pend=m.patterns.filter(p=>p.status==="PENDING"&&p.dir);
 const pats=conf.length?conf.map(p=>esc(PATTERN_LABEL[p.type]||p.type)).join(", "):"<span class=\"muted\">onaylı yok</span>";
 const v=c.vision,cmp=c.comparison;
-const vis=v?.ok?`<b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>· ${esc(cmp?.label||"")}${cmp&&!cmp.sameCandle?" · eski mum":""}</small>`:`<span class="muted">${v?.error?"kullanılamadı":"çalıştırılmadı"}</span>`;
-const warn=v?.ok&&cmp&&cmp.sameCandle&&cmp.status!=="MATCH"?` <span class="warn" title="Görsel AI ile uyuşmazlık">⚠</span>`:"";
+const vCur=caiVisionCurrent(c);
+const vis=v?.ok?(vCur?`<b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>· ${esc(cmp?.label||"")}</small>`:`<span class="muted" title="Bu görsel analiz en son kapanan muma ait değil; tarihsel kayıttır">eski mum ${hmTR((Number.isFinite(v.candleCloseTime)?v.candleCloseTime+1:v.candleOpenTime+TIMEFRAMES[c.tf]))} · güncel değil</span>`):`<span class="muted">${v?.error?"kullanılamadı":"çalıştırılmadı"}</span>`;
+const warn=vCur&&cmp&&cmp.sameCandle&&cmp.status!=="MATCH"?` <span class="warn" title="Görsel AI ile uyuşmazlık">⚠</span>`:"";
 const lag=caiLag(c);
 return `<tr data-key="${c.key}" style="cursor:pointer">
 <td><b>${c.symbol}</b></td><td>${c.tf}<br><small title="Analiz edilen kapanmış mumun kapanış saati">mum ${hmTR(m.closeTime+1)}</small>${lag?`<br><small class="warn">${lag} mum geride</small>`:""}</td>
@@ -1160,11 +1168,14 @@ if(!c||!c.math){box.innerHTML=`<div class="card muted">${esc(key)}: analiz veris
 const m=c.math,d=m.decision,ind=m.indicators,s=d.scores;
 const lv=d.levels;
 const img=`/api/chart-ai/image?symbol=${encodeURIComponent(c.symbol)}&tf=${encodeURIComponent(c.tf)}&end=${m.openTime}`;
-const v=c.vision,cmp=c.comparison;
+const v=c.vision,cmp=c.comparison,vCur=caiVisionCurrent(c),rel=c.visionStatus?.relation||"unknown";
+const VH=c.visionHistory||{total:0,recent:[]};
+const historyHtml=VH.total?`<div class="note"><b>Görsel AI geçmişi</b> · ${VH.total} kayıt (tarihsel, silinmez; karar üretmez)</div><div class="scroll"><table class="compact"><thead><tr><th>Mum</th><th>Görsel karar</th><th>Uyum (o mumla)</th><th>Çalıştırma</th></tr></thead><tbody>${VH.recent.map(h=>`<tr class="muted"><td>${Number.isFinite(h.candleOpenTime)?caiCandleSpan(h.candleOpenTime,c.tf,h.candleCloseTime):"—"}</td><td>${esc(h.bias||"—")} <small>${esc(TREND_TR[h.trend]||h.trend||"")}</small></td><td>${esc(h.agreementLabel||"—")}${h.score!==null&&h.score!==undefined?` <small>(${h.score})</small>`:""}</td><td>${dateTR(h.at)}</td></tr>`).join("")}</tbody></table></div>`:"";
+const bCls=vCur?actCls(v?.bias):"muted";
 const visionHtml=v?.ok?`
-<div class="note"><b>Görsel AI (${esc(v.model)})</b> · ${dateTR(v.at)}${cmp&&!cmp.sameCandle?' · <span class="warn">önceki mum için yapıldı</span>':""}${v.cached?" · önbellek":""}</div>
+<div class="note"><b>${vCur?"Görsel AI":"Geçmiş görsel analiz (güncel değil)"} (${esc(v.model)})</b> · ${dateTR(v.at)}${vCur?"":` · <span class="warn">${esc(CAI_REL[rel]||CAI_REL.unknown)} için yapıldı; en son kapanan mumun sonucu değildir ve sinyal olarak kullanılmaz</span>`}${v.cached?" · önbellek":""}</div>
 <table class="compact">
-<tr><td>Görsel karar</td><td><b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>(modelin kendi tahmini güveni ${v.confidence??"—"}/100)</small></td></tr>
+<tr><td>Görsel karar</td><td><b class="${bCls}">${esc(v.bias)}</b>${vCur?"":" <small>(tarihsel)</small>"} <small>(modelin kendi tahmini güveni ${v.confidence??"—"}/100)</small></td></tr>
 <tr><td>Görsel trend</td><td class="${trendCls(v.trend)}">${TREND_TR[v.trend]||esc(v.trend)}</td></tr>
 <tr><td>Görülen formasyon</td><td>${v.patterns.length?v.patterns.map(p=>`<span class="pill ${!p.confirmed?"pending":p.dir>0?"bull":p.dir<0?"bear":""}">${esc(p.label)}${p.confirmed?"":" · doğrulanmamış"}</span>`).join(""):"—"}</td></tr>
 <tr><td>Destek / direnç</td><td><span class="green">${v.support.map(fmtPrice).join(" · ")||"—"}</span> / <span class="red">${v.resistance.map(fmtPrice).join(" · ")||"—"}</span></td></tr>
@@ -1172,7 +1183,7 @@ const visionHtml=v?.ok?`
 <tr><td>SHORT bölgesi</td><td>${v.shortZone?fmtPrice(v.shortZone.from)+" – "+fmtPrice(v.shortZone.to):"—"}</td></tr>
 </table>
 <div class="note">${esc(v.summary||"")}</div>
-${cmp?`<div class="note"><b>Karşılaştırma${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b> (uyum ${cmp.score}/100)<ul class="reasons">${cmp.matches.map(x=>`<li class="green">${esc(x)}</li>`).join("")}${cmp.mismatches.map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul></div>`:""}`
+${cmp?`<div class="note"><b>${vCur?"Karşılaştırma":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b> (uyum ${cmp.score}/100)<ul class="reasons">${cmp.matches.map(x=>`<li class="green">${esc(x)}</li>`).join("")}${cmp.mismatches.map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul></div>`:""}`
 :`<div class="note">${v?.error?esc(v.error):"Bu grafik için henüz görsel AI analizi yapılmadı. \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."}</div>`;
 const D=m.data||{},VD=v?.ok?(v.data||{}):null,lag=caiLag(c);
 const visionCandle=v?.ok&&Number.isFinite(v.candleOpenTime)?v.candleOpenTime:null;
@@ -1184,7 +1195,7 @@ const dataHtml=`
 <tr><td>Güncellik</td><td>${lag===0?'<span class="green">en son kapanan mum</span>':lag?`<span class="warn">${lag} mum geride — en son kapanan mum ${hmTR(Math.floor(Date.now()/TIMEFRAMES[c.tf])*TIMEFRAMES[c.tf])} kapanışlı</span>`:"—"}</td></tr>
 <tr><td>Veri kaynağı</td><td>${esc(D.market||"Binance spot")}${D.source?" · "+esc(D.source):""} · ${D.candles?D.candles+" mum ("+dateTR(D.firstOpenTime)+" – "+dateTR(D.lastCloseTime+1)+")":"—"}</td></tr>
 <tr><td>Analiz zamanı</td><td>${dateSecTR(m.checkedAt)} <small>(${m.live?"panel için canlı hesaplandı":"sunucu taraması"})</small>${D.fetchedAt?` · Binance verisi ${dateSecTR(D.fetchedAt)}`:""}</td></tr>
-<tr><td>Görsel AI'nin mumu</td><td>${visionCandle===null?"—":`${caiCandleSpan(visionCandle,c.tf,v.candleCloseTime)} · çalıştırma ${dateSecTR(v.at)}${visionCandle===m.openTime?' · <span class="green">aynı mum</span>':' · <span class="warn">farklı (eski) mum — karşılaştırma o mumun matematiksel analiziyle yapıldı</span>'}`}</td></tr>
+<tr><td>Görsel AI'nin mumu</td><td>${visionCandle===null?"—":`${caiCandleSpan(visionCandle,c.tf,v.candleCloseTime)} · çalıştırma ${dateSecTR(v.at)}${vCur?' · <span class="green">aynı mum (en son kapanan)</span>':` · <span class="warn">${esc(CAI_REL[rel]||CAI_REL.unknown)} — güncel değil; karşılaştırma o mumun matematiksel analiziyle yapıldı</span>`}`}</td></tr>
 ${VD?`<tr><td>Görsel AI'nin gördüğü</td><td>${VD.imageCandles?VD.imageCandles+" kapanmış mum ("+dateTR(VD.imageFrom)+" – "+dateTR(VD.imageTo+1)+")":"—"}${Number.isFinite(VD.lastClose)?" · son kapanış "+fmtPrice(VD.lastClose):""}${VD.source?" · "+esc(VD.source):""}</td></tr>`:""}
 </table>`;
 const L=c.learning;
@@ -1240,6 +1251,7 @@ ${d.blockers.length?`<div class="note"><b>Neden BEKLE</b></div><ul class="reason
 </table>
 ${dataHtml}
 ${visionHtml}
+${historyHtml}
 ${learnHtml}
 </div>
 </div>`;

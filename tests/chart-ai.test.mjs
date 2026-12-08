@@ -45,7 +45,8 @@ async function reset() {
 }
 
 // Binance spot klines mocked (limit + endTime); anything else except local Blobs fails the test.
-function mockBinance({ fail = false } = {}) {
+// `behind` > 0: a lagging Binance mirror whose newest closed candle is that many candles old.
+function mockBinance({ fail = false, behind = 0 } = {}) {
   const real = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, init) => {
@@ -55,7 +56,9 @@ function mockBinance({ fail = false } = {}) {
     if (u.includes("/api/v3/klines")) {
       if (fail) throw new Error("Binance down");
       const q = new URL(u).searchParams;
-      return Response.json(klineRows(q.get("interval"), Number(q.get("limit")), q.get("endTime") ? Number(q.get("endTime")) : undefined));
+      const ms = q.get("interval") === "1h" ? 3_600_000 : 900_000;
+      const now = behind > 0 ? Date.now() - (behind + 1) * ms : Date.now();
+      return Response.json(klineRows(q.get("interval"), Number(q.get("limit")), q.get("endTime") ? Number(q.get("endTime")) : undefined, now));
     }
     throw new Error(`unexpected network call in test: ${new URL(u).host}`);
   };
@@ -551,4 +554,171 @@ test("dashboard: chart analysis load retries, times out, keeps stale data labell
   assert.match(html, /\.coins>\*,\.cards>\*,\.stats>\*,\.cai-grid>\*,\.cai-scores>\*\{min-width:0\}/);
   assert.match(html, /-webkit-text-size-adjust:100%/);
   assert.match(authJs, /if \(u\.origin === location\.origin && \/\^\\\/api\\\/\(\?!auth\\\/\)\/\.test\(u\.pathname\)\) await renewSession\(\);/, "session renewed before panel API calls");
+});
+
+// ---------------------------------------------------------------------------
+// Reliability audit fixes: stale data (B), history (C), old results never shown as current (A)
+// ---------------------------------------------------------------------------
+
+const allKeys = async () => (await store.store().list()).blobs.map((b) => b.key).sort();
+
+test("B: Binance data behind the newest closed candle → model not called, no credit used, nothing stored", async () => {
+  await reset();
+  const net = mockBinance({ behind: 2 });
+  let calls = 0;
+  vis.setVisionGenerator(async () => (calls++, { text: VISION_JSON() }));
+  auth.setPanelUserResolver(async () => ({ id: "a", email: "owner@example.com", roles: ["admin"] }));
+  try {
+    const now = Date.now();
+    const v = await lib.chartCandles("BTC", "15m", now);
+    assert.equal(v.data.lagCandles, 2, "mock really is two candles behind");
+    const a = lib.analyzeCandleSet(v.candles);
+    const r = await lib.visionFor("BTC", "15m", v.candles, a, now, false, v.data);
+    assert.equal(r.ok, false);
+    assert.equal(r.stale, true);
+    assert.equal(r.lagCandles, 2);
+    assert.match(r.error, /2 mum geride[\s\S]*kredi harcanmadı/);
+    // Forced runs are refused too.
+    assert.equal((await lib.visionFor("BTC", "15m", v.candles, a, now, true, v.data)).stale, true);
+    // Endpoint: 409, no model call.
+    const res = await fn(new Request("https://example.netlify.app/api/chart-ai/vision", { method: "POST", body: JSON.stringify({ symbol: "ETH", tf: "1h" }) }));
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).stale, true);
+    // Scheduled run on stale data: math still runs, but no Vision AI call.
+    await lib.runChartAi(now);
+    assert.equal(calls, 0, "Gemini never called on stale data");
+    assert.equal(await lib.visionUsedToday(now), 0, "daily cap counter untouched (no credit used)");
+    const keys = await allKeys();
+    assert.ok(!keys.some((k) => k.startsWith("chart-ai/vision")), `no vision result or history stored: ${keys.join(", ")}`);
+  } finally {
+    auth.setPanelUserResolver(null);
+    vis.setVisionGenerator(null);
+    net.restore();
+  }
+});
+
+test("B: newest closed candle → Vision AI runs and stores its freshness (lag 0)", async () => {
+  await reset();
+  const net = mockBinance();
+  let calls = 0;
+  vis.setVisionGenerator(async () => (calls++, { text: VISION_JSON() }));
+  try {
+    const now = Date.now();
+    const v = await lib.chartCandles("SOL", "15m", now);
+    const a = lib.analyzeCandleSet(v.candles);
+    assert.equal(a.openTime, lib.expectedLastOpen("15m", now));
+    const r = await lib.visionFor("SOL", "15m", v.candles, a, now, false, v.data);
+    assert.equal(r.ok, true);
+    assert.equal(calls, 1);
+    assert.equal(r.data.lagCandles, 0);
+    assert.equal(r.data.expectedLastOpenTime, a.openTime);
+    assert.equal(await lib.visionUsedToday(now), 1);
+  } finally {
+    vis.setVisionGenerator(null);
+    net.restore();
+  }
+});
+
+test("C: every Vision AI result is kept in an append-only history; a pre-history result is preserved before overwrite", async () => {
+  await reset();
+  const net = mockBinance();
+  vis.setVisionGenerator(async () => ({ text: VISION_JSON() }));
+  try {
+    const now = Date.now();
+    const ms = 900_000;
+    // A latest result stored before the history existed (like the live data today), 3 candles ago.
+    const tOld = now - 3 * ms;
+    const vOld = await lib.chartCandles("BTC", "15m", tOld);
+    const aOld = lib.analyzeCandleSet(vOld.candles);
+    const legacy = { ok: true, bias: "LONG", trend: "UP", patterns: [], support: [], resistance: [], model: vis.VISION_MODEL, at: tOld, candleOpenTime: aOld.openTime, candleCloseTime: aOld.closeTime, comparison: { status: "MISMATCH", label: "UYUMSUZ", score: 20 } };
+    await store.writeJSON("chart-ai/vision/BTC-15m", legacy);
+    // Two newer candles.
+    const results = [];
+    for (const t of [now - ms, now]) {
+      const v = await lib.chartCandles("BTC", "15m", t);
+      results.push(await lib.visionFor("BTC", "15m", v.candles, lib.analyzeCandleSet(v.candles), t, false, v.data));
+    }
+    // Same candle again from cache: no duplicate history entry.
+    const vNow = await lib.chartCandles("BTC", "15m", now);
+    const aNow = lib.analyzeCandleSet(vNow.candles);
+    assert.equal((await lib.visionFor("BTC", "15m", vNow.candles, aNow, now, false, vNow.data)).cached, true);
+    // Forced re-run of the same candle: a new run, also kept.
+    const forced = await lib.visionFor("BTC", "15m", vNow.candles, aNow, now + 1000, true, vNow.data);
+    const hist = await lib.readVisionHistory("BTC", "15m", now);
+    const ids = hist.map((h) => `${h.candleOpenTime}-${h.at}`);
+    assert.deepEqual(ids, [legacy, ...results, forced].map((h) => `${h.candleOpenTime}-${h.at}`), "legacy + every new result, oldest first, no duplicates");
+    assert.equal(hist[0].bias, "LONG", "legacy entry unchanged");
+    assert.ok(hist.every((h) => h.cached === undefined), "history stores results, not cache flags");
+    // Latest key still holds the newest result (existing behaviour).
+    assert.equal((await store.readJSON("chart-ai/vision/BTC-15m", null, true)).at, forced.at);
+    // History only grows: nothing in the code deletes or rewrites vision history.
+    const src = readFileSync(join(here, "../netlify/lib/chart-ai.mts"), "utf8");
+    assert.doesNotMatch(src, /\.delete\(/, "chart AI code deletes nothing");
+    assert.match(src, /list\.push\(entry\)/);
+    // The view exposes it as history.
+    const view = await lib.chartView(now);
+    const btc = view.combos.find((c) => c.key === "BTC-15m");
+    assert.equal(btc.visionHistory.total, 4);
+    assert.equal(btc.visionHistory.recent[0].at, forced.at, "newest first");
+  } finally {
+    vis.setVisionGenerator(null);
+    net.restore();
+  }
+});
+
+test("A: a Vision AI result from an older (or newer) candle is never current; same newest candle is", async () => {
+  await reset();
+  const net = mockBinance();
+  vis.setVisionGenerator(async () => ({ text: VISION_JSON() }));
+  try {
+    const now = Date.now();
+    const ms = 900_000;
+    const earlier = now - 2 * ms;
+    const v0 = await lib.chartCandles("XRP", "15m", earlier);
+    await lib.visionFor("XRP", "15m", v0.candles, lib.analyzeCandleSet(v0.candles), earlier, false, v0.data);
+    const v1 = await lib.chartCandles("ETH", "15m", now);
+    await lib.visionFor("ETH", "15m", v1.candles, lib.analyzeCandleSet(v1.candles), now, false, v1.data);
+    // A result whose candle is newer than the math analysis shown (math refresh failed).
+    const newer = { ok: true, bias: "SHORT", trend: "DOWN", patterns: [], support: [], resistance: [], at: now, candleOpenTime: lib.expectedLastOpen("15m", now) + ms };
+    await store.writeJSON("chart-ai/vision/SOL-15m", newer);
+    const view = await lib.chartView(now);
+    const xrp = view.combos.find((c) => c.key === "XRP-15m");
+    assert.equal(xrp.visionStatus.current, false);
+    assert.equal(xrp.visionStatus.relation, "older");
+    assert.equal(xrp.visionStatus.lagCandles, 2);
+    assert.equal(xrp.comparison.current, false);
+    assert.equal(xrp.comparison.sameCandle, false);
+    const eth = view.combos.find((c) => c.key === "ETH-15m");
+    assert.equal(eth.visionStatus.current, true);
+    assert.equal(eth.visionStatus.relation, "same");
+    assert.equal(eth.comparison.sameCandle, true);
+    const sol = view.combos.find((c) => c.key === "SOL-15m");
+    assert.equal(sol.visionStatus.relation, "newer");
+    assert.equal(sol.visionStatus.current, false);
+    // Vision AI never creates a decision: records come only from the math engine.
+    const doc = await lib.readChartDoc(true);
+    assert.equal(doc.records.length, 0);
+  } finally {
+    vis.setVisionGenerator(null);
+    net.restore();
+  }
+});
+
+test("A: dashboard shows old-candle Vision AI as history, never as a coloured LONG/SHORT", () => {
+  const html = readFileSync(join(here, "../public/index.html"), "utf8");
+  const row = html.slice(html.indexOf("function caiRow"), html.indexOf("function caiStatsLine"));
+  assert.match(row, /const vCur=caiVisionCurrent\(c\);/);
+  assert.match(row, /vis=v\?\.ok\?\(vCur\?`<b class="\$\{actCls\(v\.bias\)\}">/, "coloured bias only when current");
+  assert.match(row, /güncel değil/);
+  assert.match(row, /const warn=vCur&&/);
+  assert.match(html, /function caiVisionCurrent\(c\)\{[\s\S]{0,160}c\.visionStatus\?\.current===true[\s\S]{0,80}Math\.floor\(Date\.now\(\)\/ms\)\*ms-ms/, "server flag and browser clock both required");
+  assert.match(html, /const bCls=vCur\?actCls\(v\?\.bias\):"muted";/);
+  assert.match(html, /Geçmiş görsel analiz \(güncel değil\)/);
+  assert.match(html, /Görsel AI geçmişi/);
+  assert.match(html, /farklı \(daha yeni\) mum/);
+});
+
+test("decision rules unchanged by the audit fixes", async () => {
+  const { DECISION_RULES } = await import("../public/js/chart-patterns.js");
+  assert.deepEqual(DECISION_RULES, { minComposite: 0.35, minRR: 1.5, minVolume: 0.3, rsiLongMax: 75, rsiShortMin: 25 });
 });

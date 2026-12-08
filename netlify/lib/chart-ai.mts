@@ -7,6 +7,7 @@
 //   chart-ai/archive/YYYY-MM      older closed chart-AI decisions (moved, never deleted)
 //   chart-ai/vision/SYM-TF        latest Vision AI result per coin/timeframe
 //   chart-ai/vision-count/DAY     Vision AI calls that day (daily cap)
+//   chart-ai/vision-history/SYM-TF/YYYY-MM   every Vision AI result (append-only history, never deleted)
 //   chart-ai/learning/latest      latest learning / walk-forward report
 //   chart-ai/learning/history/YYYY-MM   one compact snapshot per learning run (drift over time)
 //   chart-ai/dataset/SYM-TF       training dataset table of the latest learning run
@@ -113,9 +114,52 @@ export async function visionUsedToday(now = Date.now()) {
   return readJSON<number>(`chart-ai/vision-count/${dayKey(now)}`, 0, true);
 }
 
+// Vision AI history: every successful result is appended to a monthly list per coin/timeframe
+// (chart-ai/vision-history/SYM-TF/YYYY-MM). Entries are only ever added, never removed or rewritten.
+export const visionHistoryKey = (symbol: string, tf: string, t: number) => `chart-ai/vision-history/${comboKey(symbol, tf)}/${new Date(t).toISOString().slice(0, 7)}`;
+const visionEntryId = (r: any) => `${r.candleOpenTime}-${r.at}`;
+
+export async function appendVisionHistory(symbol: string, tf: string, res: any) {
+  if (!res?.ok || !Number.isFinite(res.at)) return false;
+  const hKey = visionHistoryKey(symbol, tf, res.at);
+  const list = await readJSON<any[]>(hKey, [], true);
+  const id = visionEntryId(res);
+  if (list.some((x) => visionEntryId(x) === id)) return false; // already kept
+  const { cached, ...entry } = res;
+  list.push(entry);
+  await writeJSON(hKey, list);
+  return true;
+}
+
+export async function readVisionHistory(symbol: string, tf: string, now = Date.now(), months = 2) {
+  const keys = new Set<string>();
+  for (let m = 0; m < months; m++) keys.add(visionHistoryKey(symbol, tf, now - m * 31 * 86_400_000));
+  const lists = await Promise.all([...keys].map((k) => readJSON<any[]>(k, [])));
+  return lists.flat().sort((a, b) => a.at - b.at);
+}
+
+// How many candles the analysed candle is behind the newest closed candle at `now` (0 = current).
+export const candleLag = (tf: string, openTime: number, now = Date.now()) => Math.max(0, Math.round((expectedLastOpen(tf, now) - openTime) / (TIMEFRAMES as any)[tf]));
+
+// Only the newest closed candle is sent to the Vision AI. When Binance data is behind, the model is not
+// called, no daily-cap credit is used and nothing is stored: { ok:false, stale:true }.
 // Same closed candle → cached result. Daily cap → { ok:false, limited:true }. Never throws.
 export async function visionFor(symbol: string, tf: string, candles: any[], analysis: any, now = Date.now(), force = false, data: any = null) {
   const key = `chart-ai/vision/${comboKey(symbol, tf)}`;
+  const lag = candleLag(tf, analysis.openTime, now);
+  if (lag > 0) {
+    return {
+      ok: false,
+      stale: true,
+      lagCandles: lag,
+      error: `Binance verisi ${lag} mum geride (son mum ${new Date(analysis.closeTime + 1).toISOString().slice(11, 16)} UTC kapanışlı); görsel AI çalıştırılmadı, kredi harcanmadı. Matematiksel analiz geçerli.`,
+      model: VISION_MODEL,
+      at: now,
+      candleOpenTime: analysis.openTime,
+      candleCloseTime: analysis.closeTime,
+      expectedLastOpenTime: expectedLastOpen(tf, now),
+    };
+  }
   const cached = await readJSON<any>(key, null, true);
   if (!force && cached?.ok && cached.candleOpenTime === analysis.openTime) return { ...cached, cached: true };
   const countKey = `chart-ai/vision-count/${dayKey(now)}`;
@@ -134,7 +178,7 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
       symbol,
       tf,
       // Exactly what the model saw: the same closed candles as the math analysis of this candle.
-      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close },
+      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close, lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
     };
   } catch (e: any) {
     res = { ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now, candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
@@ -143,6 +187,10 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   if (res.ok) {
     // Compared with the math analysis of the very same candle.
     res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime };
+    // History first: the previous latest result (also one stored before history existed) and the new one
+    // are kept in the monthly history before the latest-result key is overwritten.
+    if (cached?.ok) await appendVisionHistory(symbol, tf, cached);
+    await appendVisionHistory(symbol, tf, res);
     await writeJSON(key, res);
   }
   return res;
@@ -329,6 +377,7 @@ export async function chartView(now = Date.now()) {
     }),
   );
   const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readJSON<any>(`chart-ai/vision/${comboKey(s, tf)}`, null))));
+  const visionHistories = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readVisionHistory(s, tf, now).catch(() => []))));
   const all = withLedger(doc.records, doc.ledger ?? []);
   const combos = [];
   let n = 0;
@@ -336,6 +385,7 @@ export async function chartView(now = Date.now()) {
     for (const s of SYMBOLS) {
       const key = comboKey(s, tf);
       const math = latest[key] ?? null;
+      const vHist = visionHistories[n];
       const vision = visions[n++];
       // A comparison is only meaningful for the same candle. When the Vision AI result belongs to an earlier
       // candle, the comparison made at that time (against the math of that candle) is shown, marked as such.
@@ -347,6 +397,17 @@ export async function chartView(now = Date.now()) {
         : null;
       const expected = expectedLastOpen(tf, now);
       const freshness = math ? { expectedLastOpenTime: expected, lagCandles: Math.max(0, Math.round((expected - math.openTime) / (TIMEFRAMES as any)[tf])) } : null;
+      // A Vision AI result is "current" only for the newest closed candle, which is also the candle of the
+      // math analysis shown. Anything else is historical and must not be presented as a current LONG/SHORT.
+      const visionStatus = vision?.ok
+        ? {
+            current: !!math && vision.candleOpenTime === math.openTime && vision.candleOpenTime === expected,
+            relation: !math ? "unknown" : vision.candleOpenTime === math.openTime ? "same" : vision.candleOpenTime < math.openTime ? "older" : "newer",
+            candleOpenTime: vision.candleOpenTime,
+            lagCandles: candleLag(tf, vision.candleOpenTime, now),
+          }
+        : null;
+      if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
       combos.push({
         key,
         symbol: s,
@@ -354,6 +415,15 @@ export async function chartView(now = Date.now()) {
         math,
         vision,
         comparison,
+        visionStatus,
+        // Historical Vision AI results (newest first, compact); kept forever in Blobs, shown as history only.
+        visionHistory: {
+          total: vHist.length,
+          recent: vHist
+            .slice(-8)
+            .reverse()
+            .map((h: any) => ({ at: h.at, candleOpenTime: h.candleOpenTime, candleCloseTime: h.candleCloseTime, bias: h.bias, trend: h.trend, confidence: h.confidence ?? null, agreement: h.comparison?.status ?? null, agreementLabel: h.comparison?.label ?? null, score: h.comparison?.score ?? null })),
+        },
         freshness,
         open: doc.records.find((r) => r.symbol === s && r.tf === tf && r.status === "OPEN") ?? null,
         live: liveStats(all.filter((r) => r.symbol === s && r.tf === tf)),
