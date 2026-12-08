@@ -2,7 +2,8 @@
 // no leverage, no exchange key. The AI Gateway key stays on the server.
 //   GET  /api/chart-ai          math analysis, Vision AI result + comparison, learning report, live tracking
 //   GET  /api/chart-ai/image    PNG chart the Vision AI reads (?symbol=BTC&tf=15m[&end=<candle openTime>])
-//   POST /api/chart-ai/vision   run Vision AI for one coin/timeframe ({ symbol, tf }); cached per candle, daily cap
+//   POST /api/chart-ai/vision   run Vision AI for one coin/timeframe ({ symbol, tf }); newest closed candle only
+//                               (Binance data behind → 409, model not called), cached per candle, daily cap
 //   POST /api/chart-ai/learn    refresh the learning / walk-forward report (10-minute cooldown)
 import type { Config } from "@netlify/functions";
 import { panelOnly } from "../lib/auth.mts";
@@ -50,7 +51,8 @@ export default panelOnly(async (req: Request) => {
       const v = await chartCandles(body.symbol, body.tf, now);
       const a = analyzeCandleSet(v.candles);
       const res = await visionFor(body.symbol, body.tf, v.candles, a, now, false, v.data);
-      return Response.json(res, { status: res.ok ? 200 : res.limited ? 429 : 200 });
+      // stale: Binance data is behind the newest closed candle → the model was not called (no credit used).
+      return Response.json(res, { status: res.ok ? 200 : res.limited ? 429 : (res as any).stale ? 409 : 200 });
     }
 
     if (action === "learn") {
