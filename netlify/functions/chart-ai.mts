@@ -1,12 +1,12 @@
 // AI GRAFİK ANALİZİ endpoints (signed-in panel users only). Analysis and simulation only: no order,
 // no leverage, no exchange key. The AI Gateway key stays on the server.
 //   GET  /api/chart-ai          math analysis, Vision AI result + comparison, learning report, live tracking
-//   GET  /api/chart-ai/image    PNG chart the Vision AI reads (?symbol=BTC&tf=15m)
+//   GET  /api/chart-ai/image    PNG chart the Vision AI reads (?symbol=BTC&tf=15m[&end=<candle openTime>])
 //   POST /api/chart-ai/vision   run Vision AI for one coin/timeframe ({ symbol, tf }); cached per candle, daily cap
 //   POST /api/chart-ai/learn    refresh the learning / walk-forward report (10-minute cooldown)
 import type { Config } from "@netlify/functions";
 import { panelOnly } from "../lib/auth.mts";
-import { LEARN_COOLDOWN_MS, LEARN_KEY, analyzeCandleSet, chartCandles, chartView, isCombo, runLearning, visionFor } from "../lib/chart-ai.mts";
+import { LEARN_COOLDOWN_MS, LEARN_KEY, analyzeCandleSet, candlesUntil, chartCandles, chartView, isCombo, runLearning, visionFor } from "../lib/chart-ai.mts";
 import { renderChartPng } from "../lib/chart-image.mts";
 import { redact } from "../lib/chart-vision.mts";
 import { readJSON } from "../lib/store.mts";
@@ -32,8 +32,14 @@ export default panelOnly(async (req: Request) => {
       const tf = url.searchParams.get("tf");
       if (!isCombo(symbol, tf)) return Response.json({ error: "Geçersiz coin veya zaman dilimi." }, { status: 400 });
       const v = await chartCandles(symbol!, tf!, now);
-      const { png } = renderChartPng(v.candles);
-      return new Response(new Uint8Array(png), { headers: { "Content-Type": "image/png" } });
+      // `end` = open time of the analysed candle: the image then shows exactly the candles of that analysis.
+      const endRaw = url.searchParams.get("end");
+      const cs = candlesUntil(v.candles, endRaw === null ? null : Number(endRaw));
+      const { png, meta } = renderChartPng(cs);
+      const last = cs[cs.length - 1];
+      return new Response(new Uint8Array(png), {
+        headers: { "Content-Type": "image/png", "X-Candle-Open-Time": String(last.openTime), "X-Candle-Close-Time": String(last.closeTime), "X-Chart-Candles": String(meta.candles) },
+      });
     }
 
     if (action === "vision") {
@@ -43,7 +49,7 @@ export default panelOnly(async (req: Request) => {
       if (!isCombo(body?.symbol, body?.tf)) return Response.json({ error: "Geçersiz coin veya zaman dilimi." }, { status: 400 });
       const v = await chartCandles(body.symbol, body.tf, now);
       const a = analyzeCandleSet(v.candles);
-      const res = await visionFor(body.symbol, body.tf, v.candles, a, now);
+      const res = await visionFor(body.symbol, body.tf, v.candles, a, now, false, v.data);
       return Response.json(res, { status: res.ok ? 200 : res.limited ? 429 : 200 });
     }
 

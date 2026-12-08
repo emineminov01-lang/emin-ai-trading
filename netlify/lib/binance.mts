@@ -6,12 +6,17 @@ import { parseKlines, KLINE_LIMIT } from "../../public/js/engine.js";
 const HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"];
 
 export async function binance<T = unknown>(path: string, timeoutMs = 8000): Promise<T> {
+  return (await binanceWithSource<T>(path, timeoutMs)).data;
+}
+
+// Same as binance(), but also reports which host answered and when (data provenance for the dashboard).
+export async function binanceWithSource<T = unknown>(path: string, timeoutMs = 8000): Promise<{ data: T; host: string; fetchedAt: number }> {
   let lastError: unknown;
   for (const host of HOSTS) {
     try {
       const res = await fetch(host + path, { signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) throw new Error(`${host} HTTP ${res.status}`);
-      return (await res.json()) as T;
+      return { data: (await res.json()) as T, host: new URL(host).host, fetchedAt: Date.now() };
     } catch (e) {
       lastError = e;
     }
@@ -32,6 +37,13 @@ export async function klines(symbol: string, interval: string, limit = KLINE_LIM
   const raw = await binance<unknown[][]>(`/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}`);
   if (!Array.isArray(raw)) throw new Error("Invalid kline response");
   return parseKlines(raw);
+}
+
+// Spot klines plus their source host and fetch time (read-only public market data).
+export async function klinesWithSource(symbol: string, interval: string, limit = KLINE_LIMIT) {
+  const r = await binanceWithSource<unknown[][]>(`/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}`);
+  if (!Array.isArray(r.data)) throw new Error("Invalid kline response");
+  return { candles: parseKlines(r.data), host: r.host, fetchedAt: r.fetchedAt };
 }
 
 export async function tickers24h(symbols: string[]) {

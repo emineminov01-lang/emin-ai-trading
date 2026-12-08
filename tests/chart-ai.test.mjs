@@ -447,3 +447,108 @@ test("secrets: a provider error that contains the key is redacted in logs and re
   assert.match(logged.join("\n"), /\[gizli\]/);
   assert.equal(vis.redact("x?api_key=abc123&y=1"), "x?api_key=[gizli]&y=1");
 });
+
+// ---------------------------------------------------------------------------
+// Data provenance, freshness and candle/time consistency
+// ---------------------------------------------------------------------------
+
+test("data provenance: source host, closed candles only, newest closed candle, forming candle dropped", async () => {
+  await reset();
+  const net = mockBinance();
+  try {
+    const now = Date.now();
+    const v = await lib.chartCandles("BTC", "15m", now);
+    const d = v.data;
+    assert.equal(d.market, "Binance spot");
+    assert.equal(d.source, "data-api.binance.vision", "first (read-only) market-data host");
+    assert.equal(d.interval, "15m");
+    assert.equal(d.closedOnly, true);
+    assert.equal(d.formingDropped, 1, "the still-forming candle Binance returns is removed");
+    assert.equal(d.lastOpenTime, lib.expectedLastOpen("15m", now));
+    assert.equal(d.lagCandles, 0);
+    assert.ok(d.lastCloseTime < now);
+    assert.equal(d.candles, v.candles.length);
+    // A view one hour later sees the same data as 4 candles behind.
+    assert.equal(lib.dataInfo("15m", v.candles, {}, [], now + 3_600_000).lagCandles, 4);
+  } finally {
+    net.restore();
+  }
+});
+
+test("view: a stored analysis older than the newest closed candle is recomputed live; old Vision AI is not compared with a newer candle", async () => {
+  await reset();
+  const net = mockBinance();
+  vis.setVisionGenerator(async () => ({ text: VISION_JSON() }));
+  try {
+    const now = Date.now();
+    const ms = 900_000;
+    // Scheduled run and Vision AI one 15m candle ago.
+    const earlier = now - ms;
+    await lib.runChartAi(earlier, { autoVision: false });
+    const v0 = await lib.chartCandles("BTC", "15m", earlier);
+    const a0 = lib.analyzeCandleSet(v0.candles);
+    const vr = await lib.visionFor("BTC", "15m", v0.candles, a0, earlier, false, v0.data);
+    assert.equal(vr.ok, true);
+    assert.equal(vr.candleOpenTime, a0.openTime);
+    assert.equal(vr.candleCloseTime, a0.closeTime);
+    assert.equal(vr.data.imageTo, a0.closeTime, "the image ends with the analysed candle");
+    assert.equal(vr.data.source, "data-api.binance.vision");
+    assert.equal(vr.comparison.candleOpenTime, a0.openTime);
+    // Keep the scheduled run "fresh" but one candle behind.
+    const doc = await lib.readChartDoc(true);
+    doc.lastRun = now - 60_000;
+    await store.writeJSON(lib.DOC_KEY, doc);
+    const view = await lib.chartView(now);
+    assert.equal(view.mode, "stored");
+    const btc = view.combos.find((c) => c.key === "BTC-15m");
+    assert.equal(btc.math.openTime, lib.expectedLastOpen("15m", now), "newest closed candle shown");
+    assert.equal(btc.math.live, true);
+    assert.equal(btc.freshness.lagCandles, 0);
+    assert.ok(view.refreshed.includes("BTC-15m"));
+    assert.equal(btc.comparison.sameCandle, false);
+    assert.equal(btc.comparison.candleOpenTime, a0.openTime, "comparison belongs to the Vision AI candle");
+    assert.equal(btc.comparison.status, vr.comparison.status, "stored same-candle comparison, not recomputed against a newer candle");
+    // Nothing from the live refresh is stored.
+    assert.equal((await lib.readChartDoc(true)).latest["BTC-15m"].openTime, a0.openTime);
+  } finally {
+    vis.setVisionGenerator(null);
+    net.restore();
+  }
+});
+
+test("image endpoint: `end` pins the chart to the analysed candle and reports it in headers", async () => {
+  await reset();
+  const net = mockBinance();
+  auth.setPanelUserResolver(async () => ({ id: "a", email: "owner@example.com", roles: ["admin"] }));
+  try {
+    const now = Date.now();
+    const end = lib.expectedLastOpen("1h", now) - 2 * 3_600_000;
+    const im = await fn(new Request(`https://example.netlify.app/api/chart-ai/image?symbol=ETH&tf=1h&end=${end}`));
+    assert.equal(im.status, 200);
+    assert.equal(im.headers.get("content-type"), "image/png");
+    assert.equal(Number(im.headers.get("x-candle-open-time")), end);
+    const latest = await fn(new Request("https://example.netlify.app/api/chart-ai/image?symbol=ETH&tf=1h"));
+    assert.equal(Number(latest.headers.get("x-candle-open-time")), lib.expectedLastOpen("1h", now), "without end: newest closed candle");
+    assert.equal(lib.candlesUntil([{ openTime: 1 }, { openTime: 2 }], 1).length, 1);
+    assert.equal(lib.candlesUntil([{ openTime: 1 }], null).length, 1);
+  } finally {
+    auth.setPanelUserResolver(null);
+    net.restore();
+  }
+});
+
+test("dashboard: chart analysis load retries, times out, keeps stale data labelled, shows data timestamps; mobile overflow rules", () => {
+  const html = readFileSync(join(here, "../public/index.html"), "utf8");
+  const authJs = readFileSync(join(here, "../public/js/auth.js"), "utf8");
+  assert.match(html, /fetch\("\/api\/chart-ai",\{cache:"no-store",signal:AbortSignal\.timeout\(30000\)\}\)/);
+  assert.match(html, /caiRetry=setTimeout\(loadChartAi,60000\)/, "automatic retry after a failure");
+  assert.match(html, /son başarılı yüklemeye ait ve <b>güncel olmayabilir<\/b>/, "old data is never presented as current");
+  assert.match(html, /visibilitychange[\s\S]{0,120}loadChartAi/, "reload when a paused Safari tab becomes visible");
+  assert.match(html, /\/api\/chart-ai\/image\?symbol=\$\{encodeURIComponent\(c\.symbol\)\}&tf=\$\{encodeURIComponent\(c\.tf\)\}&end=\$\{m\.openTime\}/);
+  assert.match(html, /Veri ve zaman damgası/);
+  assert.match(html, /Kapanmış mum kontrolü/);
+  assert.match(html, /Görsel AI'nin mumu/);
+  assert.match(html, /\.coins>\*,\.cards>\*,\.stats>\*,\.cai-grid>\*,\.cai-scores>\*\{min-width:0\}/);
+  assert.match(html, /-webkit-text-size-adjust:100%/);
+  assert.match(authJs, /if \(u\.origin === location\.origin && \/\^\\\/api\\\/\(\?!auth\\\/\)\/\.test\(u\.pathname\)\) await renewSession\(\);/, "session renewed before panel API calls");
+});
