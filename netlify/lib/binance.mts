@@ -40,3 +40,23 @@ export async function tickers24h(symbols: string[]) {
     `/api/v3/ticker/24hr?symbols=${list}`,
   );
 }
+
+// Older history for learning/backtests: pages of 1000 closed spot candles going back from now,
+// oldest first, without duplicates. Read-only public market data.
+export async function klinesHistory(symbol: string, interval: string, total: number, intervalMs: number, now = Date.now()) {
+  const pages: any[][] = [];
+  let endTime = Math.floor(now / intervalMs) * intervalMs - 1; // last fully closed candle
+  let left = total;
+  while (left > 0) {
+    const limit = Math.min(1000, left);
+    const raw = await binance<unknown[][]>(`/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}&endTime=${endTime}`);
+    if (!Array.isArray(raw) || !raw.length) break;
+    const page = parseKlines(raw);
+    pages.unshift(page);
+    left -= page.length;
+    endTime = page[0].openTime - 1;
+    if (page.length < limit) break;
+  }
+  const seen = new Set<number>();
+  return pages.flat().filter((c) => (seen.has(c.openTime) ? false : (seen.add(c.openTime), true)));
+}

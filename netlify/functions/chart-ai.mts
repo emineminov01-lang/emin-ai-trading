@@ -1,0 +1,66 @@
+// AI GRAFİK ANALİZİ endpoints (signed-in panel users only). Analysis and simulation only: no order,
+// no leverage, no exchange key. The AI Gateway key stays on the server.
+//   GET  /api/chart-ai          math analysis, Vision AI result + comparison, learning report, live tracking
+//   GET  /api/chart-ai/image    PNG chart the Vision AI reads (?symbol=BTC&tf=15m)
+//   POST /api/chart-ai/vision   run Vision AI for one coin/timeframe ({ symbol, tf }); cached per candle, daily cap
+//   POST /api/chart-ai/learn    refresh the learning / walk-forward report (10-minute cooldown)
+import type { Config } from "@netlify/functions";
+import { panelOnly } from "../lib/auth.mts";
+import { LEARN_COOLDOWN_MS, LEARN_KEY, analyzeCandleSet, chartCandles, chartView, isCombo, runLearning, visionFor } from "../lib/chart-ai.mts";
+import { renderChartPng } from "../lib/chart-image.mts";
+import { redact } from "../lib/chart-vision.mts";
+import { readJSON } from "../lib/store.mts";
+
+const sameOrigin = (req: Request) => {
+  const o = req.headers.get("origin");
+  return !o || o === new URL(req.url).origin;
+};
+
+export default panelOnly(async (req: Request) => {
+  const url = new URL(req.url);
+  const action = url.pathname.replace(/\/+$/, "").split("/").pop();
+  const now = Date.now();
+  try {
+    if (action === "chart-ai") {
+      if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      return Response.json(await chartView(now));
+    }
+
+    if (action === "image") {
+      if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      const symbol = url.searchParams.get("symbol");
+      const tf = url.searchParams.get("tf");
+      if (!isCombo(symbol, tf)) return Response.json({ error: "Geçersiz coin veya zaman dilimi." }, { status: 400 });
+      const v = await chartCandles(symbol!, tf!, now);
+      const { png } = renderChartPng(v.candles);
+      return new Response(new Uint8Array(png), { headers: { "Content-Type": "image/png" } });
+    }
+
+    if (action === "vision") {
+      if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (!sameOrigin(req)) return new Response("Forbidden", { status: 403 });
+      const body = await req.json().catch(() => ({}));
+      if (!isCombo(body?.symbol, body?.tf)) return Response.json({ error: "Geçersiz coin veya zaman dilimi." }, { status: 400 });
+      const v = await chartCandles(body.symbol, body.tf, now);
+      const a = analyzeCandleSet(v.candles);
+      const res = await visionFor(body.symbol, body.tf, v.candles, a, now);
+      return Response.json(res, { status: res.ok ? 200 : res.limited ? 429 : 200 });
+    }
+
+    if (action === "learn") {
+      if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (!sameOrigin(req)) return new Response("Forbidden", { status: 403 });
+      const prev = await readJSON<any>(LEARN_KEY, null, true);
+      if (prev?.generatedAt && now - prev.generatedAt < LEARN_COOLDOWN_MS) return Response.json({ ok: true, cached: true, generatedAt: prev.generatedAt });
+      const r = await runLearning(now);
+      return Response.json({ ok: true, cached: false, generatedAt: r.generatedAt, combos: Object.keys(r.combos).length, errors: r.errors });
+    }
+
+    return Response.json({ error: "Not found" }, { status: 404 });
+  } catch (e: any) {
+    console.error("chart-ai endpoint failed:", redact(e?.message ?? e));
+    return Response.json({ error: "Grafik analizi şu anda yapılamadı." }, { status: 502 });
+  }
+});
+
+export const config: Config = { path: ["/api/chart-ai", "/api/chart-ai/image", "/api/chart-ai/vision", "/api/chart-ai/learn"] };
