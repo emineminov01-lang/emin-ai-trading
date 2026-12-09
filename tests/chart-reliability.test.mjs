@@ -64,13 +64,14 @@ test("volume: 20-candle average and ratio equal the engine's; breakout and retes
 // 15m / 1h trend alignment and the LONG/SHORT checklist
 // ---------------------------------------------------------------------------
 
-test("15m / 1h: aligned, neutral, conflict (ZAMAN DİLİMİ UYUMSUZLUĞU); higher timeframe support only for 15m", () => {
+test("15m / 1h: aligned, neutral, conflict (TREND FARKLI, information only); higher timeframe support only for 15m", () => {
   assert.equal(rel.trendAlignment("UP", "UP").status, "ALIGNED");
   assert.equal(rel.trendAlignment("DOWN", "DOWN").status, "ALIGNED");
   assert.equal(rel.trendAlignment("UP", "SIDEWAYS").status, "NEUTRAL");
   const c = rel.trendAlignment("UP", "DOWN");
   assert.equal(c.status, "CONFLICT");
-  assert.equal(c.label, "ZAMAN DİLİMİ UYUMSUZLUĞU");
+  // A trend difference between two separately analysed timeframes is not a data mismatch.
+  assert.equal(c.label, "TREND FARKLI (15m / 1h)");
   assert.equal(rel.trendAlignment(null, "UP").status, "UNKNOWN");
   assert.equal(rel.higherTfCheck("15m", "LONG", "UP").status, "SUPPORT");
   assert.equal(rel.higherTfCheck("15m", "LONG", "DOWN").status, "AGAINST");
@@ -120,7 +121,7 @@ test("checklist: seven LONG/SHORT conditions; higher timeframe lowers only the a
   const against = rel.decisionChecklist(m, { mtf: { higher: rel.higherTfCheck("15m", "LONG", "DOWN"), stale: [] } });
   assert.equal(against.action, "LONG", "the decision is unchanged");
   assert.equal(against.grade, "WEAK");
-  assert.match(against.gradeLabel, /ZAMAN DİLİMİ UYUMSUZLUĞU/);
+  assert.match(against.gradeLabel, /1h trendi aday yöne ters/);
   assert.equal(against.checks.find((c) => c.key === "htf").ok, false);
   assert.equal(against.adjustedConfidence, Math.round(m.decision.scores.confidence * rel.MTF_FACTOR.AGAINST));
   assert.ok(against.adjustedConfidence < against.rawConfidence);
