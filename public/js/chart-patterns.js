@@ -8,7 +8,9 @@
 //   • analyzeAt(ctx, i) on the full history gives exactly the same result as on candles.slice(0, i + 1)
 //     (tested), so the backtest cannot see future prices.
 // Patterns carry a status: CONFIRMED (completed and confirmed by closed candles), PENDING (formed but not
-// yet confirmed — never used as a signal) or FAILED (confirmation did not come).
+// yet confirmed — never used as a signal) or FAILED (confirmation did not come, or a closed candle invalidated
+// the formation). In the panel these are the three separate groups ONAYLI / ONAYSIZ / REDDEDİLDİ.
+// Each piece of evidence is counted once in the scores (evidenceGroups).
 import { STOP, emaSeries, tradeLevels } from "./engine.js";
 
 export const PIVOT_K = 3;
@@ -450,15 +452,19 @@ function maxHighBetween(cs, a, b) {
 }
 
 // Status after the second peak: CONFIRMED when a close breaks the neckline (within the last 10 candles),
-// PENDING while price is between neckline and peaks, dropped when invalidated or already played out.
+// PENDING while price is between neckline and peaks, INVALID (at candle `at`) when a close went beyond the
+// pattern's invalidation level, STALE when it already played out. Only closed candles are ever read.
 function neckStatus(cs, from, i, neckAt, invalid, dir) {
   for (let t = from + 1; t <= i; t++) {
     const c = cs[t].close;
-    if (dir === -1 ? c > invalid : c < invalid) return { status: "INVALID" };
+    if (dir === -1 ? c > invalid : c < invalid) return { status: "INVALID", at: t };
     if (dir === -1 ? c < neckAt(t) : c > neckAt(t)) return t >= i - 10 ? { status: "CONFIRMED", at: t } : { status: "STALE" };
   }
   return { status: "PENDING" };
 }
+
+// A chart formation that a closed candle invalidated (status FAILED = REDDEDİLDİ).
+const rejected = (type, dir, cs, at, level, why) => ({ type, dir, index: at, time: cs[at].closeTime, status: "FAILED", level: round(level, 8), detail: `formasyon geçersiz: ${why} — reddedildi` });
 
 function doublePatterns(ctx, i, atr) {
   const cs = ctx.candles;
@@ -476,8 +482,14 @@ function doublePatterns(ctx, i, atr) {
     const extreme = dir === -1 ? Math.max(a.price, b.price) : Math.min(a.price, b.price);
     const height = Math.abs(extreme - neck.price);
     if (height < 1.5 * atr) continue;
-    const st = neckStatus(cs, b.index, i, () => neck.price, extreme - dir * 0.25 * atr, dir);
-    if (st.status === "INVALID" || st.status === "STALE") continue;
+    const invalidLevel = extreme - dir * 0.25 * atr;
+    const st = neckStatus(cs, b.index, i, () => neck.price, invalidLevel, dir);
+    if (st.status === "STALE") continue;
+    if (st.status === "INVALID") {
+      // Rejected by a closed candle: shown as REDDEDİLDİ for the 10 candles after, never used as evidence.
+      if (st.at >= i - 10) out.push(rejected(type, dir, cs, st.at, invalidLevel, `kapanış formasyonun geçersizlik seviyesinin (${round(invalidLevel, 6)}) ötesine geçti`));
+      continue;
+    }
     out.push({
       type,
       dir,
@@ -512,7 +524,11 @@ function headShoulders(ctx, i, atr) {
     const height = Math.abs(B.price - neckAt(B.index));
     if (height < 1.5 * atr) continue;
     const st = neckStatus(cs, C.index, i, neckAt, B.price, dir);
-    if (st.status === "INVALID" || st.status === "STALE") continue;
+    if (st.status === "STALE") continue;
+    if (st.status === "INVALID") {
+      if (st.at >= i - 10) out.push(rejected(type, dir, cs, st.at, B.price, `kapanış baş seviyesinin (${round(B.price, 6)}) ötesine geçti`));
+      continue;
+    }
     const neckNow = neckAt(i);
     out.push({
       type,
@@ -705,16 +721,39 @@ export function analyzeChart(candles, tfMs, now = Date.now()) {
 
 export const DECISION_RULES = { minComposite: 0.35, minRR: 1.5, minVolume: 0.3, rsiLongMax: 75, rsiShortMin: 25 };
 
+// One piece of market evidence is counted once. Confirmed patterns of the same direction that come from the
+// same closed candle (e.g. an engulfing candle that is also the breakout candle) or from the same price level
+// within EVIDENCE_LEVEL_ATR (e.g. a double-bottom neckline break, the breakout and the retest of that very
+// level) are one evidence group; only its strongest pattern contributes. Only CONFIRMED patterns with a direction
+// and a weight are evidence — PENDING (ONAYSIZ) and FAILED (REDDEDİLDİ) patterns never are.
+export const EVIDENCE_LEVEL_ATR = 0.5;
+export function evidenceGroups(patterns, atr) {
+  const list = (patterns ?? []).filter((p) => p && p.status === "CONFIRMED" && p.dir && (p.weight ?? PATTERN_WEIGHT[p.type] ?? 0) > 0);
+  const w = (p) => p.weight ?? PATTERN_WEIGHT[p.type] ?? 0;
+  const tol = Number.isFinite(atr) && atr > 0 ? EVIDENCE_LEVEL_ATR * atr : 0;
+  const groups = [];
+  for (const p of [...list].sort((x, y) => w(y) - w(x))) {
+    const g = groups.find((g) =>
+      g.dir === p.dir &&
+      g.members.some((q) => (Number.isFinite(p.index) && p.index === q.index) || (tol > 0 && Number.isFinite(p.level) && Number.isFinite(q.level) && Math.abs(p.level - q.level) <= tol)),
+    );
+    if (g) g.members.push(p);
+    else groups.push({ dir: p.dir, primary: p, weight: w(p), members: [p] });
+  }
+  return groups.map((g) => ({ ...g, duplicates: g.members.slice(1) }));
+}
+
 function sideScores(a, d) {
   const ind = a.indicators;
   const trendAlign = clamp(d * a.trend.score, -1, 1);
   let pat = 0;
   const support = [];
   const against = [];
-  for (const p of a.confirmed) {
-    if (!p.dir || !p.weight) continue;
-    pat += p.dir * d * p.weight;
-    (p.dir === d ? support : against).push(p);
+  const duplicates = [];
+  for (const g of evidenceGroups(a.confirmed, ind.atr)) {
+    pat += g.dir * d * g.weight;
+    (g.dir === d ? support : against).push(g.primary);
+    for (const q of g.duplicates) duplicates.push({ pattern: q, of: g.primary });
   }
   const patAlign = clamp(pat, -1, 1);
   const hist = ind.macd.hist ?? 0;
@@ -735,7 +774,7 @@ function sideScores(a, d) {
   }
   const composite = 0.35 * trendAlign + 0.3 * patAlign + 0.2 * momAlign + 0.15 * (volume * 2 - 1);
   const confidence = Math.round(100 * clamp(0.3 * Math.max(0, trendAlign) + 0.3 * Math.max(0, patAlign) + 0.15 * Math.max(0, momAlign) + 0.15 * volume + 0.1 * Math.min((rr ?? 0) / 3, 1), 0, 1));
-  return { d, dir: dirStr, trendAlign, patAlign, momAlign, volume, rr, target, levels, composite, confidence, support, against };
+  return { d, dir: dirStr, trendAlign, patAlign, momAlign, volume, rr, target, levels, composite, confidence, support, against, duplicates };
 }
 
 // LONG / SHORT only when trend (or a confirmed reversal), a confirmed pattern, volume and risk/reward agree.
@@ -760,6 +799,7 @@ export function decide(a) {
     `Trend: ${a.trend.label} (skor ${a.trend.score}; EMA 20/50/200 ${ind.ema20 > ind.ema50 ? "20>50" : "20<50"}, ${ind.ema50 > ind.ema200 ? "50>200" : "50<200"}; yapı ${a.trend.labels.map((l) => STRUCT_TR[l]).join(" + ") || "belirsiz"})`,
     ...best.support.map((p) => `${best.dir} lehine: ${p.label} — ${p.detail}`),
     ...best.against.map((p) => `Ters yönde: ${p.label} — ${p.detail}`),
+    ...best.duplicates.map((x) => `Aynı kanıt, bir kez sayıldı: ${x.pattern.label} → ${x.of.label} ile aynı ${Number.isFinite(x.pattern.index) && x.pattern.index === x.of.index ? "mum" : "seviye"}`),
     ...a.pending.filter((p) => p.dir).map((p) => `Doğrulanmamış (sinyale dahil değil): ${p.label} — ${p.detail}`),
     `RSI 14: ${Number.isFinite(rsi) ? rsi.toFixed(1) : "—"} · MACD histogram ${ind.macd.hist >= 0 ? "pozitif" : "negatif"} · Bollinger %B ${ind.bb.pctB ?? "—"}`,
     `Hacim: ${ind.volume.label} (${ind.volume.ratio ?? "—"}× 20 mum ortalaması)`,
@@ -776,6 +816,8 @@ export function decide(a) {
       volume: Math.round(100 * best.volume),
       riskReward: best.rr,
       composite: round(best.composite, 3),
+      // Confirmed patterns that were the same evidence as a stronger one and therefore not counted again.
+      duplicateEvidence: best.duplicates.length,
     },
     scoreNote: SCORE_NOTE,
     levels: action === "BEKLE" ? null : best.levels,

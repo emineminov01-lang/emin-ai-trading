@@ -93,7 +93,7 @@ const mathOf = (symbol, tf, openTime, action = "LONG", trend = "UP") => ({
   close: 100,
   candle: { open: 99, close: 100, high: 101, low: 98 },
   trend: { direction: trend, score: trend === "UP" ? 0.6 : trend === "DOWN" ? -0.6 : 0 },
-  decision: { action, candidate: action === "BEKLE" ? "LONG" : action },
+  decision: { action, candidate: action === "BEKLE" ? "LONG" : action, scores: { riskReward: 2 }, levels: action === "BEKLE" ? null : { sl: 98, tp1: 101, tp2: 102, tp3: 103, risk: 2 } },
   data: { interval: tf },
 });
 const visionOf = (symbol, tf, openTime, extra = {}) => ({
@@ -103,6 +103,7 @@ const visionOf = (symbol, tf, openTime, extra = {}) => ({
   tf,
   candleOpenTime: openTime,
   candleCloseTime: openTime + MS[tf] - 1,
+  at: openTime + MS[tf] + 30_000, // run after the candle closed
   bias: "LONG",
   trend: "UP",
   patterns: [],
@@ -121,9 +122,10 @@ for (const tf of TFS) {
       const now = T0 + MS[tf] + 60_000; // the candle opened at T0 is the newest closed one
       const math = mathOf(symbol, tf, T0);
       // Same coin, timeframe and candle → EŞLEŞTİ; the math decision is the signal.
-      const ok = bindVision(math, visionOf(symbol, tf, T0), symbol, tf, now);
+      const okVision = visionOf(symbol, tf, T0);
+      const ok = bindVision(math, okVision, symbol, tf, now);
       assert.equal(ok.status, "MATCHED");
-      const g = signalGate(math, ok, symbol, tf, { dataStatus: "CURRENT", now });
+      const g = signalGate(math, ok, symbol, tf, { dataStatus: "CURRENT", now, vision: okVision });
       assert.deepEqual([g.status, g.action, g.held], ["MATCHED", "LONG", false]);
       // The other timeframe's result, same coin and same open time (13:00) → UYUŞMAZLIK, signal BEKLE.
       const o = OTHER[tf];
@@ -163,9 +165,9 @@ for (const tf of TFS) {
       assert.deepEqual([signalGate(math, st, symbol, tf, { now: later }).status, signalGate(math, st, symbol, tf, { now: later }).action], ["STALE", "BEKLE"]);
       // Vision AI read other data on the same candle → VERİ UYUŞMAZLIĞI → BEKLE.
       assert.deepEqual([signalGate(math, ok, symbol, tf, { dataStatus: "MISMATCH", now }).status, signalGate(math, ok, symbol, tf, { dataStatus: "MISMATCH", now }).action], ["DATA", "BEKLE"]);
-      // No Vision AI result → the math decision is shown unchanged (görsel AI ANALİZ YOK).
+      // No Vision AI result → the two engines were not compared → BEKLE (GÖRSEL AI DOĞRULAMASI YOK).
       const none = bindVision(math, null, symbol, tf, now);
-      assert.deepEqual([signalGate(math, none, symbol, tf, { now }).status, signalGate(math, none, symbol, tf, { now }).action], ["NONE", "LONG"]);
+      assert.deepEqual([signalGate(math, none, symbol, tf, { now }).status, signalGate(math, none, symbol, tf, { now }).action], ["UNVERIFIED", "BEKLE"]);
       // The gate never invents a trade: a math BEKLE stays BEKLE and is not "held".
       const wait = mathOf(symbol, tf, T0, "BEKLE");
       const gw = signalGate(wait, bindVision(wait, visionOf(symbol, tf, T0 - MS[tf]), symbol, tf, now), symbol, tf, { now });
@@ -243,7 +245,9 @@ test("server: BTC / ETH / XRP / SOL × 15m / 1h each compared only with their ow
       assert.equal(c.comparison.candleOpenTime, c.math.openTime);
       assert.equal(c.comparison.candleCloseTime, c.math.closeTime);
       assert.equal(c.math.openTime, a.openTime);
-      assert.equal(c.signal.status, c.reliability.vision.status === "CURRENT" ? "MATCHED" : "DATA", c.key);
+      const agree = c.vision.bias === c.math.decision.action && !((c.math.trend.direction === "UP" && c.vision.trend === "DOWN") || (c.math.trend.direction === "DOWN" && c.vision.trend === "UP"));
+      assert.equal(c.signal.status, c.reliability.vision.status !== "CURRENT" ? "DATA" : agree ? "MATCHED" : "DISAGREE", c.key);
+      if (c.signal.status !== "MATCHED") assert.equal(c.signal.action, "BEKLE", c.key);
       assert.equal(c.signal.symbol, c.symbol);
       assert.equal(c.signal.tf, c.tf);
       assert.equal(c.signal.candleCloseTime, c.math.closeTime);
@@ -286,7 +290,9 @@ for (const tf of TFS) {
         // Charts of other coins: nothing of this coin.
         for (const o of view.combos.filter((x) => x.symbol !== symbol)) {
           assert.equal(o.binding.status, "NONE", o.key);
-          assert.equal(o.signal.action, o.math.decision.action, `${o.key}: own math decision`);
+          // No Vision AI result for that chart: never a trade signal, and nothing of this coin is used.
+          assert.equal(o.signal.action, "BEKLE", `${o.key}: not cross-checked`);
+          assert.equal(o.signal.status, "UNVERIFIED", o.key);
         }
         // Another coin's result written to this key → UYUŞMAZLIK, BEKLE.
         const foreign = COINS.find((x) => x !== symbol);
@@ -422,8 +428,8 @@ for (const tf of TFS) {
         assert.match(out, /1h veri doğrulaması/);
         assert.match(out, new RegExp(`Görsel AI ${symbol} ${tf} sonucu yalnızca ${symbol} ${tf} matematiksel analiziyle karşılaştırılır`));
         assert.doesNotMatch(out, /undefined|NaN/);
-        // Charts without a Vision AI result keep the math decision.
-        for (const o of view.combos.filter((x) => x.key !== key && x.math)) assert.equal(kararCell(p.caiRow(o))[2], o.math.decision.action, o.key);
+        // Charts without a Vision AI result are not cross-checked: never a LONG / SHORT.
+        for (const o of view.combos.filter((x) => x.key !== key && x.math)) assert.equal(kararCell(p.caiRow(o))[2], "BEKLE", o.key);
         // Matched result on the current candle → the math decision LONG is shown.
         await runVisionAt(symbol, tf, now);
         const v2 = JSON.parse(JSON.stringify(await lib.chartView(now)));
@@ -449,10 +455,15 @@ test("panel: loaded data after a candle close turns a LONG into BEKLE (ESKİ VER
   const net = mockBinance();
   try {
     const now = Date.now();
+    await runVisionAt("ETH", "15m", now); // both engines on the newest closed candle (model says LONG / UP)
     const view = JSON.parse(JSON.stringify(await lib.chartView(now)));
     const c = view.combos.find((x) => x.key === "ETH-15m");
+    assert.equal(c.binding.status, "MATCHED");
     c.math.decision.action = "LONG";
-    c.signal = { ...c.signal, action: "LONG", mathAction: "LONG", status: "NONE" };
+    c.math.decision.scores.riskReward = 2;
+    c.math.trend.direction = "UP";
+    c.visionStatus.dataStatus = "CURRENT";
+    c.signal = { ...c.signal, action: "LONG", mathAction: "LONG", status: "MATCHED" };
     const p = panel(view);
     assert.equal(p.caiSignal(c).action, "LONG");
     const realNow = Date.now;
