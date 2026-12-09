@@ -30,7 +30,7 @@ export const HIGHER_TF = { "15m": "1h" };
 // higher timeframe supports → unchanged, sideways / unknown → ×0.85, against → ×0.6.
 export const MTF_FACTOR = { SUPPORT: 1, NEUTRAL: 0.85, UNKNOWN: 0.85, AGAINST: 0.6, NA: 1 };
 
-export const DATA_STATUS = { CURRENT: "GÜNCEL", STALE: "ESKİ VERİ", MISMATCH: "VERİ UYUŞMAZLIĞI", NONE: "GÖRSEL ANALİZ YOK" };
+export const DATA_STATUS = { CURRENT: "GÜNCEL", STALE: "ESKİ VERİ", MISMATCH: "VERİ UYUŞMAZLIĞI", NONE: "ANALİZ YOK" };
 export const VISION_VOLUME_TR = { HIGH: "YÜKSEK", NORMAL: "NORMAL", LOW: "DÜŞÜK" };
 
 const round = (x, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : null);

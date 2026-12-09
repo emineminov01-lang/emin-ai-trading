@@ -5,7 +5,10 @@
 // Blobs (store "emin-ai-trading"; existing keys are never touched):
 //   chart-ai/signals              tracked chart-AI decisions + latest analysis per coin/timeframe
 //   chart-ai/archive/YYYY-MM      older closed chart-AI decisions (moved, never deleted)
-//   chart-ai/vision/SYM-TF        latest Vision AI result per coin/timeframe
+//   chart-ai/vision/SYM-TF        latest Vision AI result per coin/timeframe (legacy key; older deployments still
+//                                 write here, so it is only a fallback for display, never trusted as current)
+//   chart-ai/vision-v2/SYM-TF     latest Vision AI result per coin/timeframe written by this version (schema 2,
+//                                 bound to coin, timeframe and candle open/close time)
 //   chart-ai/vision-count/DAY     Vision AI calls that day (daily cap)
 //   chart-ai/vision-history/SYM-TF/YYYY-MM   every Vision AI result (append-only history, never deleted)
 //   chart-ai/learning/latest      latest learning / walk-forward report
@@ -14,7 +17,7 @@
 import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../public/js/engine.js";
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
 import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
-import { compareAnalyses } from "../../public/js/chart-vision.js";
+import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
@@ -115,6 +118,22 @@ export function analyzeCandleSet(candles: any[]) {
 // Vision AI with cache and daily cap
 // ---------------------------------------------------------------------------
 
+// Latest Vision AI result of this version, and the legacy key that older deployments (deploy previews,
+// permalinks of earlier deploys) still write to. Both point at the same shared Blobs store.
+export const visionKey = (symbol: string, tf: string) => `chart-ai/vision-v2/${comboKey(symbol, tf)}`;
+export const legacyVisionKey = (symbol: string, tf: string) => `chart-ai/vision/${comboKey(symbol, tf)}`;
+
+// Latest Vision AI result for display: this version's key first; the legacy key only when nothing newer exists
+// (it is then shown as history, because bindVision never matches a result without the current schema).
+export async function readLatestVision(symbol: string, tf: string, strong = false) {
+  const [cur, legacy] = await Promise.all([readJSON<any>(visionKey(symbol, tf), null, strong), readJSON<any>(legacyVisionKey(symbol, tf), null, strong)]);
+  return cur ?? legacy ?? null;
+}
+
+// The cached result may only be reused for exactly the same coin, timeframe and candle (open and close time).
+const sameVisionCandle = (r: any, symbol: string, tf: string, analysis: any) =>
+  !!r?.ok && r.schema >= VISION_SCHEMA && r.symbol === symbol && r.tf === tf && r.candleOpenTime === analysis.openTime && r.candleCloseTime === analysis.closeTime;
+
 export async function visionUsedToday(now = Date.now()) {
   return readJSON<number>(`chart-ai/vision-count/${dayKey(now)}`, 0, true);
 }
@@ -153,27 +172,28 @@ export const candleLag = (tf: string, openTime: number, now = Date.now()) => Mat
 // called, no daily-cap credit is used and nothing is stored: { ok:false, stale:true }.
 // Same closed candle → cached result. Daily cap → { ok:false, limited:true }. Never throws.
 export async function visionFor(symbol: string, tf: string, candles: any[], analysis: any, now = Date.now(), force = false, data: any = null) {
-  const key = `chart-ai/vision/${comboKey(symbol, tf)}`;
+  const key = visionKey(symbol, tf);
   const lag = candleLag(tf, analysis.openTime, now);
+  // Every answer names the coin, timeframe and candle it belongs to, so the panel can reject a late answer.
+  const id = { symbol, tf, candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime, candle: candleTimes(analysis.openTime, analysis.closeTime, tf) };
   if (lag > 0) {
     return {
+      ...id,
       ok: false,
       stale: true,
       lagCandles: lag,
       error: `Binance verisi ${lag} mum geride (son mum ${new Date(analysis.closeTime + 1).toISOString().slice(11, 16)} UTC kapanışlı); görsel AI çalıştırılmadı, kredi harcanmadı. Matematiksel analiz geçerli.`,
       model: VISION_MODEL,
       at: now,
-      candleOpenTime: analysis.openTime,
-      candleCloseTime: analysis.closeTime,
       expectedLastOpenTime: expectedLastOpen(tf, now),
     };
   }
-  const cached = await readJSON<any>(key, null, true);
-  if (!force && cached?.ok && cached.candleOpenTime === analysis.openTime) return { ...cached, cached: true };
+  const [cached, legacy] = await Promise.all([readJSON<any>(key, null, true), readJSON<any>(legacyVisionKey(symbol, tf), null, true)]);
+  if (!force && sameVisionCandle(cached, symbol, tf, analysis)) return { ...cached, cached: true };
   const countKey = `chart-ai/vision-count/${dayKey(now)}`;
   const used = await readJSON<number>(countKey, 0, true);
   if (used >= VISION_DAILY_LIMIT) {
-    return { ok: false, limited: true, error: `Günlük görsel AI limiti (${VISION_DAILY_LIMIT}) doldu; matematiksel analiz geçerli.`, model: VISION_MODEL, at: now, previous: cached ?? null };
+    return { ...id, ok: false, limited: true, error: `Günlük görsel AI limiti (${VISION_DAILY_LIMIT}) doldu; matematiksel analiz geçerli.`, model: VISION_MODEL, at: now, previous: cached ?? null };
   }
   await writeJSON(countKey, used + 1);
   let res: any;
@@ -181,29 +201,30 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
     const { png, meta } = renderChartPng(candles);
     res = {
       ...(await runVision(png, symbol, tf, meta, now)),
-      candleOpenTime: analysis.openTime,
-      candleCloseTime: analysis.closeTime,
-      symbol,
-      tf,
+      ...id,
+      schema: VISION_SCHEMA,
       // Exactly what the model saw: the same closed candles as the math analysis of this candle.
       data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
     };
   } catch (e: any) {
-    res = { ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now, candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
+    res = { ...id, ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now };
     console.error("chart render failed:", redact(e?.message ?? e));
   }
   if (res.ok) {
     // Compared with the math analysis of the very same candle.
-    res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime };
+    res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
     // Data check and detailed disagreement report at run time (kept with the result and in its history).
     const m = { ...summarizeChart(analysis), candle: analysis.candle };
     res.dataCheck = visionDataCheck(m, res, tf, now);
     res.disagreement = disagreementReport(m, res, { volume: volumeReport(candles, candles.length - 1, analysis) });
-    // History first: the previous latest result (also one stored before history existed) and the new one
-    // are kept in the monthly history before the latest-result key is overwritten.
+    // History first: the previous latest results (this version's and the legacy key, which older deployments
+    // write without keeping history) and the new one are kept before either latest key is overwritten.
+    if (legacy?.ok) await appendVisionHistory(symbol, tf, legacy);
     if (cached?.ok) await appendVisionHistory(symbol, tf, cached);
     await appendVisionHistory(symbol, tf, res);
     await writeJSON(key, res);
+    // The legacy key keeps receiving the newest result (existing behaviour); the panel reads it only as a fallback.
+    await writeJSON(legacyVisionKey(symbol, tf), res);
   }
   return res;
 }
@@ -263,7 +284,10 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       const w = work[comboKey(rec.symbol, rec.tf)];
       if (!w) continue;
       const v = await visionFor(rec.symbol, rec.tf, w.candles, w.a, now, false, w.data);
-      rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null, dataStatus: v.dataCheck?.status ?? null } : { error: v.error };
+      const bound = v.ok && sameVisionCandle(v, rec.symbol, rec.tf, w.a);
+      rec.vision = v.ok
+        ? { bias: v.bias, trend: v.trend, agreement: bound ? v.comparison?.status ?? null : "CANDLE_MISMATCH", score: bound ? v.comparison?.score ?? null : null, dataStatus: v.dataCheck?.status ?? null, candleOpenTime: v.candleOpenTime, candleCloseTime: v.candleCloseTime, bound }
+        : { error: v.error };
     }
   }
   await writeJSON(DOC_KEY, doc);
@@ -418,7 +442,7 @@ export function pooledNet(list: any[], series: any[] = []) {
 }
 
 // Everything the panel needs to judge how reliable a decision and the Vision AI result are.
-function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, learning: any, now: number) {
+function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, learning: any, now: number, binding: any = null) {
   if (!math) return null;
   const ms = (TIMEFRAMES as any)[tf];
   const lag = Math.max(0, Math.round((expectedLastOpen(tf, now) - math.openTime) / ms));
@@ -432,13 +456,15 @@ function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, 
   const fetchedAt = math.data?.fetchedAt;
   if (Number.isFinite(fetchedAt) && now - fetchedAt > ms + 5 * 60_000) stale.push(`Binance verisi ${Math.round((now - fetchedAt) / 60_000)} dk önce alındı`);
   if (learning?.generatedAt && now - learning.generatedAt > 3 * 3_600_000) stale.push(`öğrenme raporu ${Math.round((now - learning.generatedAt) / 3_600_000)} saat önce oluşturuldu`);
-  const sameCandle = !!vision?.ok && vision.candleOpenTime === math.openTime;
+  // Same coin, timeframe and candle (open + close time); without a binding only the open time can be compared.
+  const sameCandle = binding ? binding.status === "MATCHED" || binding.status === "STALE" : !!vision?.ok && vision.candleOpenTime === math.openTime;
   const disagreement = vision?.ok ? (sameCandle ? disagreementReport(math, vision, { volume: math.volumeCheck ?? null, stale }) : vision.disagreement ? { ...vision.disagreement, historical: true } : null) : null;
   const warnings: { level: string; text: string }[] = [];
   const W = (level: string, text: string) => warnings.push({ level, text });
   if (lag > 0) W("error", `ESKİ VERİ: matematiksel analiz en son kapanan mumun ${lag} mum gerisinde`);
   if (math.data && math.data.closedOnly === false) W("error", "Analizde oluşmakta olan mum var");
   if (math.dataIssues > 0) W("warn", `${math.dataIssues} hatalı / yinelenen / boşluklu mum ayıklandı`);
+  if (binding?.status === "CANDLE" || binding?.status === "UNBOUND") W("error", `UYUŞMAZLIK: ${binding.reasons.join("; ")}`);
   if (vCheck.status === "STALE") W("warn", "ESKİ VERİ: görsel AI sonucu en son kapanan muma ait değil; güncel sinyal değildir");
   if (vCheck.status === "MISMATCH") W("error", `VERİ UYUŞMAZLIĞI: ${vCheck.checks.filter((c: any) => c.ok === false).map((c: any) => c.label + " — " + c.detail).join("; ")}`);
   if (mtf.status === "CONFLICT") W("warn", `ZAMAN DİLİMİ UYUMSUZLUĞU: 15m ${mtf.t15}, 1h ${mtf.t1h}`);
@@ -458,7 +484,9 @@ function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, 
       mathOpenTime: math.openTime,
       visionOpenTime: vision?.ok ? vision.candleOpenTime : null,
       imageLastOpenTime: vision?.ok && Number.isFinite(vision.data?.imageTo) ? vision.data.imageTo + 1 - ms : null,
-      aligned: !!vision?.ok && vision.candleOpenTime === math.openTime && math.openTime === expectedLastOpen(tf, now),
+      visionCloseTime: vision?.ok ? vision.candleCloseTime ?? null : null,
+      mathCloseTime: math.closeTime ?? null,
+      aligned: (binding ? binding.status === "MATCHED" : true) && !!vision?.ok && vision.candleOpenTime === math.openTime && math.openTime === expectedLastOpen(tf, now),
     },
     volume: math.volumeCheck ?? null,
     mtf,
@@ -502,7 +530,7 @@ export async function chartView(now = Date.now()) {
       }
     }),
   );
-  const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readJSON<any>(`chart-ai/vision/${comboKey(s, tf)}`, null))));
+  const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readLatestVision(s, tf))));
   const visionHistories = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readVisionHistory(s, tf, now).catch(() => []))));
   const all = withLedger(doc.records, doc.ledger ?? []);
   const combos = [];
@@ -513,13 +541,25 @@ export async function chartView(now = Date.now()) {
       const math = latest[key] ?? null;
       const vHist = visionHistories[n];
       const vision = visions[n++];
-      // A comparison is only meaningful for the same candle. When the Vision AI result belongs to an earlier
-      // candle, the comparison made at that time (against the math of that candle) is shown, marked as such.
-      const sameCandle = !!math && !!vision?.ok && vision.candleOpenTime === math.openTime;
+      // Coin, timeframe and candle (open + close time) of the Vision AI result against the math analysis shown.
+      const binding = bindVision(math, vision, s, tf, now);
+      // A comparison is only meaningful for the same coin, timeframe and candle. Otherwise the result is
+      // UYUŞMAZLIK; the comparison made at that time (against the math of its own candle) is kept as `historical`.
+      const sameCandle = binding.status === "MATCHED" || binding.status === "STALE";
       const comparison = vision?.ok
         ? sameCandle
-          ? { ...compareAnalyses(math, vision), sameCandle: true, candleOpenTime: math.openTime }
-          : { ...(vision.comparison ?? compareAnalyses(null, vision)), sameCandle: false, candleOpenTime: vision.candleOpenTime }
+          ? { ...compareAnalyses(math, vision), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime }
+          : {
+              status: "CANDLE_MISMATCH",
+              label: BINDING_TR.CANDLE,
+              score: null,
+              matches: [],
+              mismatches: binding.reasons,
+              sameCandle: false,
+              candleOpenTime: vision.candleOpenTime,
+              candleCloseTime: vision.candleCloseTime ?? null,
+              historical: vision.comparison ? { status: vision.comparison.status, label: vision.comparison.label, score: vision.comparison.score ?? null } : null,
+            }
         : null;
       const expected = expectedLastOpen(tf, now);
       const freshness = math ? { expectedLastOpenTime: expected, lagCandles: Math.max(0, Math.round((expected - math.openTime) / (TIMEFRAMES as any)[tf])) } : null;
@@ -527,14 +567,16 @@ export async function chartView(now = Date.now()) {
       // math analysis shown. Anything else is historical and must not be presented as a current LONG/SHORT.
       const visionStatus = vision?.ok
         ? {
-            current: !!math && vision.candleOpenTime === math.openTime && vision.candleOpenTime === expected,
+            current: binding.status === "MATCHED" && !!math && vision.candleOpenTime === math.openTime && vision.candleOpenTime === expected,
             relation: !math ? "unknown" : vision.candleOpenTime === math.openTime ? "same" : vision.candleOpenTime < math.openTime ? "older" : "newer",
             candleOpenTime: vision.candleOpenTime,
+            candleCloseTime: vision.candleCloseTime ?? null,
             lagCandles: candleLag(tf, vision.candleOpenTime, now),
+            binding: binding.status,
           }
         : null;
       const learnSum = learningSummary(learning?.combos?.[key]);
-      const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now);
+      const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now, binding);
       // A result whose data does not match Binance (VERİ UYUŞMAZLIĞI) is never presented as current either.
       if (visionStatus && reliability) Object.assign(visionStatus, { dataStatus: reliability.vision.status, dataLabel: reliability.vision.label, current: visionStatus.current && reliability.vision.status === "CURRENT" });
       if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
@@ -546,6 +588,7 @@ export async function chartView(now = Date.now()) {
         vision,
         comparison,
         visionStatus,
+        binding,
         // Historical Vision AI results (newest first, compact); kept forever in Blobs, shown as history only.
         visionHistory: {
           total: vHist.length,
