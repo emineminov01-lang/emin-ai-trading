@@ -13,8 +13,9 @@
 //   chart-ai/dataset/SYM-TF       training dataset table of the latest learning run
 import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../public/js/engine.js";
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
-import { learnCombo, recordDecision } from "../../public/js/chart-learning.js";
+import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
 import { compareAnalyses } from "../../public/js/chart-vision.js";
+import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
 import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision } from "./chart-vision.mts";
@@ -92,6 +93,8 @@ export function candlesUntil(candles: any[], end: number | null) {
 }
 
 // Math summary stored / served per coin and timeframe, with the data it is based on.
+// `candle` (OHLCV of the analysed candle) and `volumeCheck` (real volume vs the 20 candles before it) feed the
+// reliability report.
 export const mathEntry = (symbol: string, tf: string, v: any, a: any, now: number) => ({
   ...summarizeChart(a),
   symbol,
@@ -99,6 +102,8 @@ export const mathEntry = (symbol: string, tf: string, v: any, a: any, now: numbe
   checkedAt: now,
   dataIssues: v.issues.filter((i: any) => i.code !== "FORMING").length,
   data: v.data ?? null,
+  candle: a.candle ?? null,
+  volumeCheck: Array.isArray(v.candles) ? volumeReport(v.candles, a.index, a) : null,
 });
 
 export function analyzeCandleSet(candles: any[]) {
@@ -125,7 +130,10 @@ export async function appendVisionHistory(symbol: string, tf: string, res: any) 
   const list = await readJSON<any[]>(hKey, [], true);
   const id = visionEntryId(res);
   if (list.some((x) => visionEntryId(x) === id)) return false; // already kept
-  const { cached, ...entry } = res;
+  const { cached, disagreement, dataCheck, ...entry } = res;
+  // History keeps a compact form of the PR #15 reports (the latest result keeps them in full).
+  if (disagreement) (entry as any).disagreement = { differs: disagreement.differs, finalDecision: disagreement.finalDecision, summary: disagreement.summary };
+  if (dataCheck) (entry as any).dataCheck = { status: dataCheck.status, label: dataCheck.label };
   list.push(entry);
   await writeJSON(hKey, list);
   return true;
@@ -178,7 +186,7 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
       symbol,
       tf,
       // Exactly what the model saw: the same closed candles as the math analysis of this candle.
-      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close, lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
+      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
     };
   } catch (e: any) {
     res = { ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now, candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
@@ -187,6 +195,10 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   if (res.ok) {
     // Compared with the math analysis of the very same candle.
     res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime };
+    // Data check and detailed disagreement report at run time (kept with the result and in its history).
+    const m = { ...summarizeChart(analysis), candle: analysis.candle };
+    res.dataCheck = visionDataCheck(m, res, tf, now);
+    res.disagreement = disagreementReport(m, res, { volume: volumeReport(candles, candles.length - 1, analysis) });
     // History first: the previous latest result (also one stored before history existed) and the new one
     // are kept in the monthly history before the latest-result key is overwritten.
     if (cached?.ok) await appendVisionHistory(symbol, tf, cached);
@@ -231,6 +243,15 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       }),
     ),
   );
+  // 15m / 1h alignment at decision time is kept with each new decision (report only; the decision is unchanged).
+  for (const rec of added) {
+    try {
+      const mtf = mtfReport(rec.tf, doc.latest[comboKey(rec.symbol, "15m")], doc.latest[comboKey(rec.symbol, "1h")], now);
+      rec.mtf = { status: mtf.status, label: mtf.label, t15: mtf.t15, t1h: mtf.t1h, higher: mtf.higher?.status ?? null, adjustedConfidence: Math.round((rec.confidence ?? 0) * (mtf.higher?.factor ?? 1)) };
+    } catch {
+      // never blocks the decision record
+    }
+  }
   const kept = await archiveOverflow("chart-ai/archive", doc.records, doc.ledger ?? [], MAX_CHART_RECORDS);
   doc.records = kept.records;
   doc.ledger = kept.ledger;
@@ -242,7 +263,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       const w = work[comboKey(rec.symbol, rec.tf)];
       if (!w) continue;
       const v = await visionFor(rec.symbol, rec.tf, w.candles, w.a, now, false, w.data);
-      rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null } : { error: v.error };
+      rec.vision = v.ok ? { bias: v.bias, trend: v.trend, agreement: v.comparison?.status ?? null, score: v.comparison?.score ?? null, dataStatus: v.dataCheck?.status ?? null } : { error: v.error };
     }
   }
   await writeJSON(DOC_KEY, doc);
@@ -255,25 +276,33 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
 
 const monthKey = (t: number) => new Date(t).toISOString().slice(0, 7);
 
+// Per coin the 1h report runs first: its causal trend series ([closeTime, trend] of each closed 1h candle) is
+// given to the 15m report for the 15m / 1h breakdown (report only, no filter, no look-ahead).
 export async function runLearning(now = Date.now()) {
   const combos: Record<string, any> = {};
   const errors: string[] = [];
+  const tfs = Object.entries(TIMEFRAMES).sort((a, b) => b[1] - a[1]);
   await Promise.all(
-    Object.entries(TIMEFRAMES).flatMap(([tf, ms]) =>
-      SYMBOLS.map(async (symbol) => {
+    SYMBOLS.map(async (symbol) => {
+      let htf: any[] | null = null;
+      // Both histories are fetched at the same time; the reports are then computed 1h first.
+      const fetched = tfs.map(([tf, ms]) => klinesHistory(symbol, tf, LEARN_CANDLES[tf], ms, now));
+      for (const p of fetched) p.catch(() => {}); // a failure is reported below, per timeframe
+      for (const [n, [tf, ms]] of tfs.entries()) {
         const key = comboKey(symbol, tf);
         try {
-          const raw = await klinesHistory(symbol, tf, LEARN_CANDLES[tf], ms, now);
+          const raw = await fetched[n];
           const v = validateCandles(raw, ms, now);
           if (!v.ok) throw new Error("geçmiş mum verisi yetersiz");
-          const { table, ...report } = learnCombo(v.candles, symbol, tf, now);
+          const { table, ...report } = learnCombo(v.candles, symbol, tf, now, { htf: tf === "15m" ? htf : null });
+          if (tf === "1h") htf = htfSeries(table, ms);
           await writeJSON(`chart-ai/dataset/${key}`, { generatedAt: now, symbol, tf, ...table });
           combos[key] = { ...report, dataIssues: v.issues.length };
         } catch (e: any) {
           errors.push(`${key}: ${redact(e?.message ?? e)}`);
         }
-      }),
-    ),
+      }
+    }),
   );
   const previous = await readJSON<any>(LEARN_KEY, null, true);
   // A combo that failed this time keeps its previous report (marked as such) instead of disappearing.
@@ -287,7 +316,7 @@ export async function runLearning(now = Date.now()) {
     combos: Object.fromEntries(
       Object.entries(combos)
         .filter(([, r]: any) => !r.stale)
-        .map(([k, r]: any) => [k, { closed: r.walkForward.test.closed, winRate: r.walkForward.test.winRate, avgR: r.walkForward.test.avgR, baselineAvgR: r.walkForward.baseline.avgR, drift: r.drift.status }]),
+        .map(([k, r]: any) => [k, { closed: r.walkForward.test.closed, winRate: r.walkForward.test.winRate, avgR: r.walkForward.test.avgR, baselineAvgR: r.walkForward.baseline.avgR, netAvgR: r.walkForward.testNet?.avgR ?? null, baselineNetAvgR: r.walkForward.baselineNet?.avgR ?? null, comparison: r.walkForward.comparison?.status ?? null, drift: r.drift.status }]),
     ),
   });
   await writeJSON(hKey, history);
@@ -302,14 +331,18 @@ export async function readLearningHistory(now = Date.now(), months = 2) {
 }
 
 // Drift across learning runs: latest run's walk-forward avg R vs the average of earlier runs.
+// Runs since PR #15 carry net results (learning on net R); those are only compared with each other. Older runs
+// (gross, kept unchanged in the history) are compared with each other only while no net run exists.
 export function runDrift(history: any[], key: string) {
-  const pts = history.map((h) => h.combos?.[key]).filter((x) => x && x.closed >= 5 && Number.isFinite(x.avgR));
-  if (pts.length < 3) return { status: "INSUFFICIENT", label: "YETERSİZ VERİ", runs: pts.length };
+  const all = history.map((h) => h.combos?.[key]).filter((x) => x && x.closed >= 5);
+  const net = all.filter((x) => Number.isFinite(x.netAvgR)).map((x) => ({ ...x, avgR: x.netAvgR }));
+  const pts = net.length ? net : all.filter((x) => Number.isFinite(x.avgR));
+  if (pts.length < 3) return { status: "INSUFFICIENT", label: "YETERSİZ VERİ", runs: pts.length, basis: net.length ? "net" : "brüt" };
   const last = pts[pts.length - 1];
   const prev = pts.slice(0, -1);
   const avg = prev.reduce((s, p) => s + p.avgR, 0) / prev.length;
   const degraded = last.avgR - avg <= -0.5;
-  return { status: degraded ? "DEGRADED" : "STABLE", label: degraded ? "BOZULMA VAR" : "STABİL", runs: pts.length, lastAvgR: last.avgR, prevAvgR: Number(avg.toFixed(3)) };
+  return { status: degraded ? "DEGRADED" : "STABLE", label: degraded ? "BOZULMA VAR" : "STABİL", runs: pts.length, lastAvgR: last.avgR, prevAvgR: Number(avg.toFixed(3)), basis: net.length ? "net" : "brüt" };
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +372,99 @@ function learningSummary(r: any) {
     flat: (r.signals?.flat ?? []).length,
     lastSuccessful: (r.signals?.successful ?? []).slice(-5).reverse(),
     lastFailed: (r.signals?.failed ?? []).slice(-5).reverse(),
+    // PR #15 (absent in reports made before it): net of costs, both engines, leakage check, 15m / 1h breakdown.
+    testNet: r.walkForward?.testNet ?? null,
+    baselineNet: r.walkForward?.baselineNet ?? null,
+    comparison: r.walkForward?.comparison ?? null,
+    integrity: r.walkForward?.integrity ? { ok: r.walkForward.integrity.ok, folds: r.walkForward.integrity.folds?.length ?? 0, trainInTest: (r.walkForward.integrity.folds ?? []).reduce((s: number, f: any) => s + f.trainInTest, 0) } : null,
+    costs: r.walkForward?.costs ?? null,
+    mtf: r.walkForward?.mtf ?? null,
+    testSeries: r.walkForward?.testSeries ?? null,
+    baselineSeries: r.walkForward?.baselineSeries ?? null,
+    foldsNet: (r.walkForward?.folds ?? []).map((f: any) => ({ fold: f.fold, test: f.testNet ? { closed: f.testNet.closed, avgR: f.testNet.avgR, sumR: f.testNet.sumR } : null, baseline: f.baselineNet ? { closed: f.baselineNet.closed, avgR: f.baselineNet.avgR, sumR: f.baselineNet.sumR } : null })),
+  };
+}
+
+// All coins/timeframes pooled (net, closed trades): more trades than any single chart. The maximum drawdown is
+// computed on one equity curve of every chart's closed trades in close-time order (1R risk per trade). When a
+// chart's report has no trade series (made before PR #15) the drawdown is not computed and this is said plainly.
+export function pooledNet(list: any[], series: any[] = []) {
+  const ok = list.filter(Boolean);
+  if (!ok.length) return null;
+  const n = ok.reduce((s, x) => s + x.closed, 0);
+  const sum = ok.reduce((s, x) => s + (x.sumR ?? 0), 0);
+  const sumSq = ok.reduce((s, x) => s + (x.sumSq ?? 0), 0);
+  const wins = ok.reduce((s, x) => s + x.wins, 0);
+  const mean = n ? sum / n : null;
+  const sd = n > 1 && mean !== null ? Math.sqrt(Math.max(0, (sumSq - n * mean * mean) / (n - 1))) : null;
+  const r3 = (x: number | null) => (x === null || !Number.isFinite(x) ? null : Number(x.toFixed(3)));
+  const charts = list.map((x, k) => (x ? series[k] : null)).filter((_, k) => !!list[k]);
+  const complete = charts.length === ok.length && charts.every((sr: any, k: number) => Array.isArray(sr) && sr.length === ok[k].closed);
+  const merged = complete ? charts.flat().sort((a: any, b: any) => a[0] - b[0]) : null;
+  return {
+    closed: n,
+    wins,
+    losses: ok.reduce((s, x) => s + x.losses, 0),
+    winRate: n ? r3(wins / n) : null,
+    avgR: r3(mean),
+    sumR: r3(sum),
+    sumSq: r3(sumSq),
+    se: sd === null ? null : Number((sd / Math.sqrt(n)).toFixed(4)),
+    maxDrawdownR: merged ? maxDrawdown(merged.map((x: any) => x[1])) : null,
+    maxDrawdownNote: merged ? "tüm grafiklerin kapanmış işlemleri kapanış zamanı sırasıyla tek bir sermaye eğrisinde (işlem başına 1R risk)" : "hesaplanamadı: bazı grafiklerin öğrenme raporunda işlem dizisi yok (bir sonraki öğrenme çalıştırmasında oluşur)",
+    sufficient: n >= 30,
+    charts: ok.length,
+  };
+}
+
+// Everything the panel needs to judge how reliable a decision and the Vision AI result are.
+function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, learning: any, now: number) {
+  if (!math) return null;
+  const ms = (TIMEFRAMES as any)[tf];
+  const lag = Math.max(0, Math.round((expectedLastOpen(tf, now) - math.openTime) / ms));
+  const mtf = mtfReport(tf, m15, m1h, now);
+  const checklist = decisionChecklist(math, { volume: math.volumeCheck ?? null, mtf });
+  const vCheck = visionDataCheck(math, vision, tf, now);
+  const stale: string[] = [];
+  if (lag > 0) stale.push(`matematiksel analiz ${lag} mum geride (ESKİ VERİ)`);
+  if (vision?.ok && vCheck.status === "STALE") stale.push(`görsel AI sonucu eski muma ait (${Math.max(0, Math.round((expectedLastOpen(tf, now) - vision.candleOpenTime) / ms))} mum geride)`);
+  for (const t of mtf.stale) if (t !== tf) stale.push(`${t} analizi en son kapanan mumda değil`);
+  const fetchedAt = math.data?.fetchedAt;
+  if (Number.isFinite(fetchedAt) && now - fetchedAt > ms + 5 * 60_000) stale.push(`Binance verisi ${Math.round((now - fetchedAt) / 60_000)} dk önce alındı`);
+  if (learning?.generatedAt && now - learning.generatedAt > 3 * 3_600_000) stale.push(`öğrenme raporu ${Math.round((now - learning.generatedAt) / 3_600_000)} saat önce oluşturuldu`);
+  const sameCandle = !!vision?.ok && vision.candleOpenTime === math.openTime;
+  const disagreement = vision?.ok ? (sameCandle ? disagreementReport(math, vision, { volume: math.volumeCheck ?? null, stale }) : vision.disagreement ? { ...vision.disagreement, historical: true } : null) : null;
+  const warnings: { level: string; text: string }[] = [];
+  const W = (level: string, text: string) => warnings.push({ level, text });
+  if (lag > 0) W("error", `ESKİ VERİ: matematiksel analiz en son kapanan mumun ${lag} mum gerisinde`);
+  if (math.data && math.data.closedOnly === false) W("error", "Analizde oluşmakta olan mum var");
+  if (math.dataIssues > 0) W("warn", `${math.dataIssues} hatalı / yinelenen / boşluklu mum ayıklandı`);
+  if (vCheck.status === "STALE") W("warn", "ESKİ VERİ: görsel AI sonucu en son kapanan muma ait değil; güncel sinyal değildir");
+  if (vCheck.status === "MISMATCH") W("error", `VERİ UYUŞMAZLIĞI: ${vCheck.checks.filter((c: any) => c.ok === false).map((c: any) => c.label + " — " + c.detail).join("; ")}`);
+  if (mtf.status === "CONFLICT") W("warn", `ZAMAN DİLİMİ UYUMSUZLUĞU: 15m ${mtf.t15}, 1h ${mtf.t1h}`);
+  if (mtf.stale.length) W("warn", `${mtf.stale.join(", ")} analizi güncel değil; 15m / 1h karşılaştırması eksik olabilir`);
+  if (!math.volumeCheck) W("info", "Hacim raporu bir sonraki sunucu taramasında oluşacak");
+  else if (math.volumeCheck.state === "WEAK") W("info", "Hacim zayıf: son kapanan mum 20 mum ortalamasının belirgin altında");
+  if (learning && learning.calibration && !learning.calibration.calibrated) W("info", "Skor dilimleri KALİBRE EDİLMEDİ: tahmini skor gerçek kazanma olasılığı değildir");
+  if (learning?.testNet && !learning.testNet.sufficient) W("info", `Öğrenme sonucu ${learning.testNet.closed} işleme dayanıyor (en az ${learning.testNet.minN} gerekir): güvenilir başarı değildir`);
+  if (learning?.integrity && !learning.integrity.ok) W("error", "Walk-forward bütünlük kontrolü başarısız (veri sızıntısı şüphesi)");
+  if (learning?.stale) W("warn", "Öğrenme raporu son çalıştırmada güncellenemedi");
+  for (const s of stale) if (/öğrenme raporu|Binance verisi/.test(s)) W("warn", s.charAt(0).toUpperCase() + s.slice(1));
+  return {
+    math: { lagCandles: lag, status: lag > 0 ? "STALE" : "CURRENT", label: lag > 0 ? "ESKİ VERİ" : "GÜNCEL", checklist },
+    vision: vCheck,
+    candles: {
+      expectedOpenTime: expectedLastOpen(tf, now),
+      mathOpenTime: math.openTime,
+      visionOpenTime: vision?.ok ? vision.candleOpenTime : null,
+      imageLastOpenTime: vision?.ok && Number.isFinite(vision.data?.imageTo) ? vision.data.imageTo + 1 - ms : null,
+      aligned: !!vision?.ok && vision.candleOpenTime === math.openTime && math.openTime === expectedLastOpen(tf, now),
+    },
+    volume: math.volumeCheck ?? null,
+    mtf,
+    disagreement,
+    stale,
+    warnings,
   };
 }
 
@@ -407,6 +533,10 @@ export async function chartView(now = Date.now()) {
             lagCandles: candleLag(tf, vision.candleOpenTime, now),
           }
         : null;
+      const learnSum = learningSummary(learning?.combos?.[key]);
+      const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now);
+      // A result whose data does not match Binance (VERİ UYUŞMAZLIĞI) is never presented as current either.
+      if (visionStatus && reliability) Object.assign(visionStatus, { dataStatus: reliability.vision.status, dataLabel: reliability.vision.label, current: visionStatus.current && reliability.vision.status === "CURRENT" });
       if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
       combos.push({
         key,
@@ -422,18 +552,21 @@ export async function chartView(now = Date.now()) {
           recent: vHist
             .slice(-8)
             .reverse()
-            .map((h: any) => ({ at: h.at, candleOpenTime: h.candleOpenTime, candleCloseTime: h.candleCloseTime, bias: h.bias, trend: h.trend, confidence: h.confidence ?? null, agreement: h.comparison?.status ?? null, agreementLabel: h.comparison?.label ?? null, score: h.comparison?.score ?? null })),
+            .map((h: any) => ({ at: h.at, candleOpenTime: h.candleOpenTime, candleCloseTime: h.candleCloseTime, bias: h.bias, trend: h.trend, confidence: h.confidence ?? null, agreement: h.comparison?.status ?? null, agreementLabel: h.comparison?.label ?? null, score: h.comparison?.score ?? null, dataStatus: h.dataCheck?.label ?? null })),
         },
         freshness,
         open: doc.records.find((r) => r.symbol === s && r.tf === tf && r.status === "OPEN") ?? null,
         live: liveStats(all.filter((r) => r.symbol === s && r.tf === tf)),
-        learning: learningSummary(learning?.combos?.[key]),
+        learning: learnSum,
         runDrift: runDrift(history, key),
+        reliability,
       });
     }
   }
   const byTf: Record<string, any> = {};
   for (const tf of Object.keys(TIMEFRAMES)) byTf[tf] = liveStats(all.filter((r) => r.tf === tf));
+  const learnedAll = pooledNet(combos.map((c: any) => c.learning?.testNet), combos.map((c: any) => c.learning?.testSeries));
+  const baseAll = pooledNet(combos.map((c: any) => c.learning?.baselineNet), combos.map((c: any) => c.learning?.baselineSeries));
   return {
     mode: fresh ? "stored" : "live",
     now,
@@ -447,5 +580,7 @@ export async function chartView(now = Date.now()) {
     live: { overall: liveStats(all), byTf },
     history: doc.records.filter((r) => r.status !== "OPEN").slice(-30).reverse(),
     vision: { model: VISION_MODEL, dailyLimit: VISION_DAILY_LIMIT, usedToday: used },
+    // Learned vs non-learning engine over all charts (net of costs, walk-forward test trades only).
+    learningOverall: learnedAll && baseAll ? { learned: learnedAll, baseline: baseAll, comparison: compareEngines(learnedAll, baseAll) } : null,
   };
 }

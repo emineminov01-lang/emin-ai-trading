@@ -7,6 +7,7 @@ import { PATTERN_LABEL } from "./chart-patterns.js";
 export const VISION_PATTERNS = Object.keys(PATTERN_LABEL).filter((k) => !k.startsWith("VOLUME_"));
 const TRENDS = new Set(["UP", "DOWN", "SIDEWAYS"]);
 const BIASES = new Set(["LONG", "SHORT", "BEKLE"]);
+const VISION_VOLUMES = new Set(["HIGH", "NORMAL", "LOW"]);
 const DIRS = { bullish: 1, bearish: -1, neutral: 0 };
 
 export const AGREEMENT_TR = { MATCH: "UYUMLU", PARTIAL: "KISMEN UYUMLU", MISMATCH: "UYUMSUZ", NONE: "GÖRSEL ANALİZ YOK" };
@@ -26,7 +27,8 @@ function firstJson(text) {
 
 const num = (x) => (typeof x === "number" ? x : typeof x === "string" ? Number(x.replace(",", ".")) : NaN);
 
-// Returns { ok, trend, bias, confidence, patterns, support, resistance, longZone, shortZone, summary, dropped }.
+// Returns { ok, trend, bias, confidence, patterns, support, resistance, longZone, shortZone, summary, readClose,
+// lastCandle, volume, fieldIssues, dropped }.
 // Prices outside the drawn range (±10 %) are dropped; unknown pattern names are dropped.
 export function parseVisionResponse(text, range) {
   const j = typeof text === "object" && text !== null ? text : firstJson(text);
@@ -64,6 +66,21 @@ export function parseVisionResponse(text, range) {
     })
     .filter(Boolean);
   const conf = num(j.confidence);
+  // Data check fields (PR #15): the close the model reads on the chart, the colour of the last candle and its
+  // volume reading. Missing fields are null (never counted as dropped); a read close outside the chart is dropped.
+  const readClose = j.last_close === undefined || j.last_close === null ? null : price(j.last_close);
+  const lc = String(j.last_candle ?? "").toLowerCase();
+  const vol = String(j.volume ?? "").toUpperCase();
+  const lastCandle = lc === "green" || lc === "up" ? "UP" : lc === "red" || lc === "down" ? "DOWN" : lc === "doji" || lc === "neutral" ? "FLAT" : null;
+  // Missing or invalid data-check fields are listed; the server then reports VERİ UYUŞMAZLIĞI (never current).
+  const fieldIssues = [];
+  const miss = (v) => v === undefined || v === null || v === "";
+  if (miss(j.last_close)) fieldIssues.push({ field: "last_close", issue: "MISSING" });
+  else if (readClose === null) fieldIssues.push({ field: "last_close", issue: "INVALID" });
+  if (miss(j.last_candle)) fieldIssues.push({ field: "last_candle", issue: "MISSING" });
+  else if (lastCandle === null) fieldIssues.push({ field: "last_candle", issue: "INVALID" });
+  if (miss(j.volume)) fieldIssues.push({ field: "volume", issue: "MISSING" });
+  else if (!VISION_VOLUMES.has(vol)) fieldIssues.push({ field: "volume", issue: "INVALID" });
   return {
     ok: true,
     trend: TRENDS.has(trend) ? trend : "SIDEWAYS",
@@ -75,6 +92,10 @@ export function parseVisionResponse(text, range) {
     longZone: zone(j.long_zone ?? j.longZone),
     shortZone: zone(j.short_zone ?? j.shortZone),
     summary: String(j.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 600),
+    readClose,
+    lastCandle,
+    volume: VISION_VOLUMES.has(vol) ? vol : null,
+    fieldIssues,
     dropped,
   };
 }

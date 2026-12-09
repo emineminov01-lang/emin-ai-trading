@@ -677,7 +677,11 @@ test("A: a Vision AI result from an older (or newer) candle is never current; sa
     const v0 = await lib.chartCandles("XRP", "15m", earlier);
     await lib.visionFor("XRP", "15m", v0.candles, lib.analyzeCandleSet(v0.candles), earlier, false, v0.data);
     const v1 = await lib.chartCandles("ETH", "15m", now);
-    await lib.visionFor("ETH", "15m", v1.candles, lib.analyzeCandleSet(v1.candles), now, false, v1.data);
+    const a1 = lib.analyzeCandleSet(v1.candles);
+    // PR #15: a current result must also carry a verifiable close, last-candle colour and volume reading.
+    const dir1 = Math.sign(a1.candle.close - a1.candle.open);
+    vis.setVisionGenerator(async () => ({ text: VISION_JSON({ last_close: a1.close, last_candle: dir1 > 0 ? "green" : dir1 < 0 ? "red" : "doji", volume: "NORMAL" }) }));
+    await lib.visionFor("ETH", "15m", v1.candles, a1, now, false, v1.data);
     // A result whose candle is newer than the math analysis shown (math refresh failed).
     const newer = { ok: true, bias: "SHORT", trend: "DOWN", patterns: [], support: [], resistance: [], at: now, candleOpenTime: lib.expectedLastOpen("15m", now) + ms };
     await store.writeJSON("chart-ai/vision/SOL-15m", newer);

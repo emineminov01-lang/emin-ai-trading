@@ -60,15 +60,19 @@ const SCHEMA = {
     bias: { type: Type.STRING, enum: ["LONG", "SHORT", "BEKLE"] },
     confidence: { type: Type.NUMBER },
     summary: { type: Type.STRING },
+    // Data check (PR #15): read from the image, compared with Binance on the server.
+    last_close: { type: Type.NUMBER },
+    last_candle: { type: Type.STRING, enum: ["green", "red", "doji"] },
+    volume: { type: Type.STRING, enum: ["HIGH", "NORMAL", "LOW"] },
   },
-  required: ["trend", "patterns", "support", "resistance", "bias", "confidence", "summary"],
+  required: ["trend", "patterns", "support", "resistance", "bias", "confidence", "summary", "last_close", "last_candle", "volume"],
 };
 
 export function visionPrompt(symbol: string, tf: string, meta: ChartMeta) {
   return `Bu görüntü ${symbol}/USDT ${tf === "15m" ? "15 dakikalık" : "1 saatlik"} Binance spot mum grafiğidir (yalnızca kapanmış ${meta.candles} mum, en sağdaki en son kapanan mum).
 Görüntüdeki öğeler: yeşil mum = yükselen, kırmızı mum = düşen; sarı çizgi EMA 20, mavi çizgi EMA 50, mor çizgi EMA 200; alttaki çubuklar hacim; sağ eksende fiyat etiketleri.
-Görünen fiyat aralığı: alt ${meta.min.toPrecision(6)} — üst ${meta.max.toPrecision(6)}. Son kapanış: ${meta.lastClose}.
-Görevin: grafiği GÖRSEL olarak oku ve şunları belirle:
+Görünen fiyat aralığı: alt ${meta.min.toPrecision(6)} — üst ${meta.max.toPrecision(6)}.
+Görevin: grafiği GÖRSEL olarak oku ve şunları belirle (yalnızca en sağdaki, en son kapanmış muma kadar olan veriyi kullan):
 - trend: UP / DOWN / SIDEWAYS
 - patterns: gördüğün mum ve grafik formasyonları (yalnızca izin verilen adlar). Kapanmış mumlarla tamamlanmamışsa confirmed=false.
 - support / resistance: en önemli en fazla 3 destek ve 3 direnç fiyatı (görünen aralık içinde)
@@ -76,6 +80,9 @@ Görevin: grafiği GÖRSEL olarak oku ve şunları belirle:
 - bias: LONG / SHORT / BEKLE (net değilse BEKLE)
 - confidence: 0–100 kendi tahmini güvenin
 - summary: en fazla 3 cümle Türkçe gerekçe
+- last_close: en sağdaki son mumun kapanış fiyatı (sağ eksendeki renkli son fiyat etiketinden oku)
+- last_candle: en sağdaki son mumun rengi: green / red / doji
+- volume: en sağdaki son mumun hacim çubuğu, önceki ~20 mumun hacmine göre: HIGH / NORMAL / LOW
 Kurallar: yalnızca görüntüdeki bilgiyi kullan, fiyat uydurma, yatırım tavsiyesi verme, kaldıraç önerme. Yanıt yalnızca JSON.`;
 }
 

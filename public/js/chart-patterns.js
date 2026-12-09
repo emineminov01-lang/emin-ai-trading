@@ -70,7 +70,7 @@ export const PATTERN_WEIGHT = {
 };
 
 // Patterns strong enough to justify a trade against the prevailing trend (reversals).
-const REVERSAL_TYPES = new Set(["DOUBLE_TOP", "DOUBLE_BOTTOM", "HEAD_AND_SHOULDERS", "INVERSE_HEAD_AND_SHOULDERS", "TREND_REVERSAL_UP", "TREND_REVERSAL_DOWN", "FAKE_BREAKOUT_UP", "FAKE_BREAKOUT_DOWN"]);
+export const REVERSAL_TYPES = new Set(["DOUBLE_TOP", "DOUBLE_BOTTOM", "HEAD_AND_SHOULDERS", "INVERSE_HEAD_AND_SHOULDERS", "TREND_REVERSAL_UP", "TREND_REVERSAL_DOWN", "FAKE_BREAKOUT_UP", "FAKE_BREAKOUT_DOWN"]);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const round = (x, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : null);
