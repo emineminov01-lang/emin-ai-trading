@@ -544,7 +544,10 @@ export async function chartView(now = Date.now()) {
       }
     }),
   );
-  const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readLatestVision(s, tf))));
+  // Strong read: the panel reloads right after POST /api/chart-ai/vision wrote a new result. An eventually
+  // consistent read could still return the previous result (e.g. the 1h candle of the hour before) and show it
+  // as ESKİ VERİ / UYUŞMAZLIK in place of the analysis that was just made.
+  const visions = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readLatestVision(s, tf, true))));
   const visionHistories = await Promise.all(Object.keys(TIMEFRAMES).flatMap((tf) => SYMBOLS.map((s) => readVisionHistory(s, tf, now).catch(() => []))));
   const all = withLedger(doc.records, doc.ledger ?? []);
   const combos = [];
