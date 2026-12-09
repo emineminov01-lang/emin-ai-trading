@@ -103,6 +103,7 @@ const visionOf = (symbol, tf, openTime, extra = {}) => ({
   tf,
   candleOpenTime: openTime,
   candleCloseTime: openTime + MS[tf] - 1,
+  at: openTime + MS[tf] + 30_000, // run after the candle closed
   bias: "LONG",
   trend: "UP",
   patterns: [],

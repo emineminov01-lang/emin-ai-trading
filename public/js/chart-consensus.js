@@ -6,9 +6,11 @@
 //   • verifyVisionPatterns   every formation the Vision AI claims, checked against the math engine's closed-candle
 //                            verification of the SAME coin, timeframe and candle. The model's own "confirmed" flag is
 //                            never trusted: it cannot see whether a candle has closed.
-//   • patternAgreement       formation agreement computed from verified formations only (null when there is
-//                            nothing verified to compare, never a free 100 %)
+//   • patternAgreement       formation agreement computed from verified formations only: HESAPLANMADI when there
+//                            is nothing verified to compare (never 0 % and never a free 100 %), a real 0 % otherwise
+//   • formationScore         the math engine's own formation support with the same HESAPLANMADI / real 0 % split
 //   • engineAgreement        do the two engines agree on the decision and the trend direction?
+//                            → UYUMLU / UYUŞMUYOR / DOĞRULAMA YOK (ENGINE_STATE_TR)
 //
 // Volume markers (VOLUME_SPIKE / VOLUME_ANOMALY) are volume readings, not formations; they are listed apart.
 import { PATTERN_LABEL } from "./chart-patterns.js";
@@ -101,27 +103,55 @@ export function verifyVisionPatterns(formations, vision, bound = true) {
   return { ...res, counts: { confirmed: res.confirmed.length, unconfirmed: res.unconfirmed.length, rejected: res.rejected.length } };
 }
 
-// Formation agreement from verified data only:
-//   score = formations the Vision AI saw AND the math engine confirmed with closed candles
-//           / (math-confirmed directional formations ∪ every formation the Vision AI claimed)
-// A claim the closed candles rejected or could not verify lowers the score; nothing verified → null.
-export function patternAgreement(formations, visionCheck) {
+// Formation agreement from verified data only. Two outcomes are kept strictly apart:
+//   NOT_CALCULATED  HESAPLANMADI — no formation confirmed with closed candles (or the Vision AI result is not of
+//                   this candle): nothing verified to compare. Never shown as 0 %.
+//   CALCULATED      score = formations the Vision AI saw AND the math engine confirmed with closed candles
+//                           / (math-confirmed directional formations ∪ every formation the Vision AI claimed)
+//                   A score of 0 here is a real 0 %: verified formations exist and the Vision AI did not match them.
+export const NOT_CALCULATED_TR = "HESAPLANMADI – Doğrulanmış formasyon yok";
+export function patternAgreement(formations, visionCheck, bound = true) {
   const mathTypes = new Set((formations?.confirmed ?? []).filter((p) => p.dir).map((p) => p.type));
   const claimed = [...(visionCheck?.confirmed ?? []), ...(visionCheck?.unconfirmed ?? []), ...(visionCheck?.rejected ?? [])].map((p) => p.type);
   const verified = (visionCheck?.confirmed ?? []).map((p) => p.type);
-  const union = new Set([...mathTypes, ...claimed]);
+  const unverified = (visionCheck?.unconfirmed ?? []).map((p) => p.type);
+  const rejected = (visionCheck?.rejected ?? []).map((p) => p.type);
   const onlyMath = [...mathTypes].filter((t) => !claimed.includes(t));
-  if (!union.size) return { score: null, verified: [], onlyMath: [], unverified: [], rejected: [], label: "karşılaştırılacak doğrulanmış formasyon yok" };
-  const score = verified.length / union.size;
+  if (!bound || !mathTypes.size) {
+    const reason = !bound ? "görsel AI sonucu bu mumun matematiksel analiziyle eşleşmiyor" : "kapanmış mumlarla onaylanmış formasyon yok";
+    return { status: "NOT_CALCULATED", score: null, zero: false, verified: [], onlyMath, unverified, rejected, label: NOT_CALCULATED_TR, reason };
+  }
+  const union = new Set([...mathTypes, ...claimed]);
+  const score = Number((verified.length / union.size).toFixed(3));
   return {
-    score: Number(score.toFixed(3)),
+    status: "CALCULATED",
+    score,
+    zero: score === 0,
     verified,
     onlyMath,
-    unverified: (visionCheck?.unconfirmed ?? []).map((p) => p.type),
-    rejected: (visionCheck?.rejected ?? []).map((p) => p.type),
-    label: `${verified.length}/${union.size} formasyon kapanmış mumlarla doğrulanarak iki motorda ortak`,
+    unverified,
+    rejected,
+    label: score === 0 ? `%0 — gerçek uyumsuzluk: ${mathTypes.size} doğrulanmış formasyonun hiçbiri görsel AI ile ortak değil` : `${verified.length}/${union.size} formasyon kapanmış mumlarla doğrulanarak iki motorda ortak`,
+    reason: null,
   };
 }
+
+// Formation support of the math engine's own candidate direction (decision.scores.patternAlignment), with the same
+// distinction: no confirmed directional formation → HESAPLANMADI (not 0 %); confirmed formations that do not support
+// the candidate → a real 0 %.
+export function formationScore(math, formations) {
+  const conf = (formations?.confirmed ?? []).filter((p) => p.dir);
+  const v = math?.decision?.scores?.patternAlignment;
+  if (!conf.length || !Number.isFinite(v)) return { status: "NOT_CALCULATED", score: null, zero: false, label: NOT_CALCULATED_TR };
+  return { status: "CALCULATED", score: v, zero: v === 0, label: v === 0 ? `%0 — ${conf.length} onaylı formasyon aday yönü desteklemiyor` : `%${v}` };
+}
+
+// State of the two engines on one chart:
+//   AGREE       UYUMLU         same coin, timeframe, newest closed candle and data; same decision, trends not opposite
+//   DISAGREE    UYUŞMUYOR      compared on the same data, but decision or trend direction differ
+//   UNVERIFIED  DOĞRULAMA YOK  no comparison possible (no / old / other-candle Vision AI result, missing data …)
+// Only AGREE can ever carry a LONG / SHORT; the trade signal is BEKLE otherwise.
+export const ENGINE_STATE_TR = { AGREE: "UYUMLU", DISAGREE: "UYUŞMUYOR", UNVERIFIED: "DOĞRULAMA YOK" };
 
 // Do the math engine and the Vision AI agree? Same decision, and the trends are not opposite (UP vs DOWN).
 export function engineAgreement(math, vision) {

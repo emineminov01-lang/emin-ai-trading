@@ -97,6 +97,7 @@ const visionOf = (over = {}) => ({
   tf: "15m",
   candleOpenTime: T0,
   candleCloseTime: T0 + MS["15m"] - 1,
+  at: T0 + MS["15m"] + 30_000, // run after the candle closed
   bias: "LONG",
   trend: "UP",
   patterns: [],
@@ -339,10 +340,10 @@ test("formation agreement: from verified formations only; nothing to compare is 
   const f = classifyFormations(mathOf({ patterns: [P("DOUBLE_BOTTOM", "CONFIRMED", close)] }), NOW);
   const same = patternAgreement(f, verifyVisionPatterns(f, visionOf({ patterns: [{ type: "DOUBLE_BOTTOM", label: "x", dir: 1, confirmed: true }] }), true));
   assert.equal(same.score, 1);
-  // The model calls a pending formation "confirmed": not verified → no agreement for it.
+  // The model calls a pending formation "confirmed": nothing verified → HESAPLANMADI (not 0 %), claim listed.
   const pend = classifyFormations(mathOf({ patterns: [P("DOUBLE_BOTTOM", "PENDING", close)] }), NOW);
   const claim = patternAgreement(pend, verifyVisionPatterns(pend, visionOf({ patterns: [{ type: "DOUBLE_BOTTOM", label: "x", dir: 1, confirmed: true }] }), true));
-  assert.equal(claim.score, 0);
+  assert.deepEqual([claim.status, claim.score], ["NOT_CALCULATED", null]);
   assert.deepEqual(claim.unverified, ["DOUBLE_BOTTOM"]);
   // Half verified.
   const half = patternAgreement(f, verifyVisionPatterns(f, visionOf({ patterns: [{ type: "DOUBLE_BOTTOM", label: "x", dir: 1 }, { type: "HAMMER", label: "x", dir: 1 }] }), true));
@@ -355,12 +356,16 @@ test("comparison score: the formation part uses verified data; an empty part is 
   const bare = compareAnalyses(mathOf({ support: [], resistance: [] }), visionOf(), { now: NOW });
   assert.equal(bare.score, 100);
   assert.equal(bare.patternScore, null);
-  assert.match(bare.patternNote, /doğrulanmış formasyon yok/);
-  // The model claims a formation the closed candles did not confirm: the formation part is 0, not 100.
+  assert.equal(bare.patternNote, "HESAPLANMADI – Doğrulanmış formasyon yok");
+  // The model claims a formation the closed candles did not confirm: HESAPLANMADI (never 0 %, never 100 %);
+  // the unverified claim is still reported.
   const claimed = compareAnalyses(mathOf({ support: [], resistance: [], patterns: [P("DOUBLE_BOTTOM", "PENDING", close)] }), visionOf({ patterns: [{ type: "DOUBLE_BOTTOM", label: "x", dir: 1, confirmed: true }] }), { now: NOW });
-  assert.equal(claimed.patternScore, 0);
-  assert.ok(claimed.score < bare.score);
+  assert.deepEqual([claimed.patternStatus, claimed.patternScore], ["NOT_CALCULATED", null]);
   assert.ok(claimed.mismatches.some((x) => /kapanmış mumla doğrulanmadı/.test(x)));
+  // A confirmed formation the Vision AI did not see: a real 0 %, which lowers the score.
+  const real0 = compareAnalyses(mathOf({ support: [], resistance: [], patterns: [P("DOUBLE_BOTTOM", "CONFIRMED", close)] }), visionOf(), { now: NOW });
+  assert.deepEqual([real0.patternStatus, real0.patternScore, real0.patternZero], ["CALCULATED", 0, true]);
+  assert.ok(real0.score < bare.score);
   // Verified common formation.
   const verified = compareAnalyses(mathOf({ support: [], resistance: [], patterns: [P("DOUBLE_BOTTOM", "CONFIRMED", close)] }), visionOf({ patterns: [{ type: "DOUBLE_BOTTOM", label: "x", dir: 1 }] }), { now: NOW });
   assert.equal(verified.patternScore, 100);

@@ -19,7 +19,7 @@ import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../
 import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
 import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses, signalGate } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
-import { classifyFormations, verifyVisionPatterns } from "../../public/js/chart-consensus.js";
+import { classifyFormations, formationScore, verifyVisionPatterns } from "../../public/js/chart-consensus.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
 import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision } from "./chart-vision.mts";
@@ -295,7 +295,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
         const math = doc.latest[comboKey(rec.symbol, rec.tf)];
         const binding = bindVision(math, v.ok ? v : null, rec.symbol, rec.tf, now);
         const g = signalGate(math, binding, rec.symbol, rec.tf, { dataStatus: v.ok ? v.dataCheck?.status ?? null : null, now, vision: v.ok ? v : null });
-        rec.gate = { action: g.action, status: g.status, label: g.label, held: g.held, visionAction: g.visionAction };
+        rec.gate = { action: g.action, status: g.status, label: g.label, held: g.held, visionAction: g.visionAction, engine: g.engine.status };
       } catch {
         // never blocks the decision record
       }
@@ -619,6 +619,8 @@ export async function chartView(now = Date.now()) {
         signal,
         formations,
         visionFormations,
+        // Math engine's own formation support: HESAPLANMADI without a confirmed formation, never a fake 0 %.
+        formationScore: formations ? formationScore(math, formations) : null,
         // Historical Vision AI results (newest first, compact); kept forever in Blobs, shown as history only.
         visionHistory: {
           total: vHist.length,

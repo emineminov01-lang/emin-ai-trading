@@ -4,7 +4,7 @@
 // disagreements are reported, never silently merged. A disagreement turns the trade signal into BEKLE
 // (signalGate); the Vision AI itself never produces a LONG / SHORT.
 import { DECISION_RULES, PATTERN_LABEL } from "./chart-patterns.js";
-import { classifyFormations, engineAgreement, patternAgreement, verifyVisionPatterns } from "./chart-consensus.js";
+import { ENGINE_STATE_TR, classifyFormations, engineAgreement, patternAgreement, verifyVisionPatterns } from "./chart-consensus.js";
 
 export const VISION_PATTERNS = Object.keys(PATTERN_LABEL).filter((k) => !k.startsWith("VOLUME_"));
 const TRENDS = new Set(["UP", "DOWN", "SIDEWAYS"]);
@@ -93,6 +93,7 @@ export function bindVision(math, vision, symbol, tf, now = Date.now()) {
 //   UNVERIFIED  GÖRSEL AI DOĞRULAMASI YOK no Vision AI result for this very candle → not cross-checked
 //   DATA        VERİ UYUŞMAZLIĞI          the Vision AI read other data than Binance, or the check is missing
 //   DISAGREE    MOTORLAR UYUŞMUYOR        same candle, but the two engines disagree (decision or opposite trend)
+//   (INCOMPLETE also covers an analysis — math or Vision AI — made before its candle closed)
 //   MATCHED     EŞLEŞTİ                   same coin, timeframe and newest closed candle; both engines agree
 //   NONE        ANALİZ YOK                kept for older stored notes only; the gate no longer returns it
 // `binding` = bindVision(math, vision, symbol, tf, now); `dataStatus` = visionDataCheck(...).status;
@@ -131,6 +132,8 @@ export function signalGate(math, binding, symbol, tf, { dataStatus = null, now =
     else if (math.closeTime >= now) incomplete.push("analiz edilen mum henüz kapanmadı");
     if (math.data && math.data.closedOnly === false) incomplete.push("analizde oluşmakta olan mum var");
     if (!Number.isFinite(math.close)) incomplete.push("kapanış fiyatı yok");
+    // An analysis made before its candle closed is never confirmed.
+    if (Number.isFinite(math.checkedAt) && Number.isFinite(math.closeTime) && math.checkedAt <= math.closeTime) incomplete.push("matematiksel analiz mum kapanmadan yapılmış; onaylanmaz");
     if (trade && !(lv && [lv.sl, lv.tp1, lv.tp2, lv.tp3].every(Number.isFinite))) incomplete.push("stop / hedef seviyeleri eksik");
   }
   if (!math || !mathAction || !ms) {
@@ -164,12 +167,26 @@ export function signalGate(math, binding, symbol, tf, { dataStatus = null, now =
   } else if (!vision?.ok || vision.symbol !== symbol || vision.tf !== tf || vision.candleOpenTime !== math.openTime || vision.candleCloseTime !== math.closeTime) {
     status = "UNVERIFIED";
     reasons = ["görsel AI kararı bu mumun matematiksel analiziyle karşılaştırılamadı"];
+  } else if (!(Number.isFinite(vision.at) && vision.at > vision.candleCloseTime && vision.at <= now)) {
+    status = "INCOMPLETE";
+    reasons = [Number.isFinite(vision.at) ? "görsel AI analizi mum kapanmadan yapılmış (ya da zamanı geçersiz); onaylanmaz" : "görsel AI çalıştırma zamanı yok; mum kapanışından sonra yapıldığı doğrulanamadı"];
   } else {
     const ag = engineAgreement(math, vision);
     status = ag.agree ? "MATCHED" : "DISAGREE";
     reasons = ag.agree ? [] : ag.reasons;
   }
   const hold = GATE_HOLD.has(status);
+  // Engine state: compared only on the same coin, timeframe, newest closed candle and verified data. RR does not
+  // prevent the comparison (the engines may agree while risk / reward still holds the signal).
+  let engine = "UNVERIFIED";
+  let engineReasons = reasons;
+  if (status === "MATCHED") engine = "AGREE";
+  else if (status === "DISAGREE") engine = "DISAGREE";
+  else if (status === "RR" && binding?.status === "MATCHED" && dataStatus === "CURRENT" && vision?.ok && vision.symbol === symbol && vision.tf === tf && vision.candleOpenTime === math.openTime && vision.candleCloseTime === math.closeTime && Number.isFinite(vision.at) && vision.at > vision.candleCloseTime && vision.at <= now) {
+    const ag = engineAgreement(math, vision);
+    engine = ag.agree ? "AGREE" : "DISAGREE";
+    engineReasons = ag.reasons;
+  }
   return {
     symbol,
     tf,
@@ -180,8 +197,12 @@ export function signalGate(math, binding, symbol, tf, { dataStatus = null, now =
     status,
     label: GATE_TR[status],
     reasons,
+    engine: { status: engine, label: ENGINE_STATE_TR[engine], reasons: engine === "AGREE" ? [] : engineReasons },
     candleOpenTime: math?.openTime ?? null,
     candleCloseTime: math?.closeTime ?? null,
+    // Close moments in UTC (math and Vision AI) for the panel's candle-close comparison.
+    mathClosedAtUtc: Number.isFinite(math?.closeTime) ? new Date(math.closeTime + 1).toISOString() : null,
+    visionClosedAtUtc: vision?.ok && Number.isFinite(vision.candleCloseTime) ? new Date(vision.candleCloseTime + 1).toISOString() : null,
     rule: GATE_RULE,
   };
 }
@@ -307,7 +328,7 @@ export function compareAnalyses(math, vision, { now = Date.now(), bound = true }
   // Formations (15 %): verified with closed candles only.
   const formations = classifyFormations(math, now);
   const visionFormations = verifyVisionPatterns(formations, vision, bound);
-  const pa = patternAgreement(formations, visionFormations);
+  const pa = patternAgreement(formations, visionFormations, bound);
   const lbl = (t) => PATTERN_LABEL[t] ?? t;
   if (pa.verified.length) matches.push(`Doğrulanmış ortak formasyon: ${pa.verified.map(lbl).join(", ")}`);
   if (pa.onlyMath.length) mismatches.push(`Yalnızca matematik onayladı: ${pa.onlyMath.map(lbl).join(", ")}`);
@@ -332,6 +353,8 @@ export function compareAnalyses(math, vision, { now = Date.now(), bound = true }
     mismatches,
     matches,
     patternScore: pa.score === null ? null : Math.round(pa.score * 100),
+    patternStatus: pa.status,
+    patternZero: pa.zero,
     patternNote: pa.label,
     formations: { math: formations.counts, vision: visionFormations.counts },
   };
