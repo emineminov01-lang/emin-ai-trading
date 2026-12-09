@@ -17,7 +17,7 @@
 import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../public/js/engine.js";
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
 import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
-import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses } from "../../public/js/chart-vision.js";
+import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses, signalGate } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
@@ -267,7 +267,7 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
   // 15m / 1h alignment at decision time is kept with each new decision (report only; the decision is unchanged).
   for (const rec of added) {
     try {
-      const mtf = mtfReport(rec.tf, doc.latest[comboKey(rec.symbol, "15m")], doc.latest[comboKey(rec.symbol, "1h")], now);
+      const mtf = mtfReport(rec.tf, doc.latest[comboKey(rec.symbol, "15m")], doc.latest[comboKey(rec.symbol, "1h")], now, rec.symbol);
       rec.mtf = { status: mtf.status, label: mtf.label, t15: mtf.t15, t1h: mtf.t1h, higher: mtf.higher?.status ?? null, adjustedConfidence: Math.round((rec.confidence ?? 0) * (mtf.higher?.factor ?? 1)) };
     } catch {
       // never blocks the decision record
@@ -288,6 +288,16 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       rec.vision = v.ok
         ? { bias: v.bias, trend: v.trend, agreement: bound ? v.comparison?.status ?? null : "CANDLE_MISMATCH", score: bound ? v.comparison?.score ?? null : null, dataStatus: v.dataCheck?.status ?? null, candleOpenTime: v.candleOpenTime, candleCloseTime: v.candleCloseTime, bound }
         : { error: v.error };
+      // Signal gate at decision time (note only): the tracked record itself (direction, levels, outcome) is
+      // never changed, so the math engine's performance history stays complete.
+      try {
+        const math = doc.latest[comboKey(rec.symbol, rec.tf)];
+        const binding = bindVision(math, v.ok ? v : null, rec.symbol, rec.tf, now);
+        const g = signalGate(math, binding, rec.symbol, rec.tf, { dataStatus: v.ok ? v.dataCheck?.status ?? null : null, now });
+        rec.gate = { action: g.action, status: g.status, label: g.label, held: g.held };
+      } catch {
+        // never blocks the decision record
+      }
     }
   }
   await writeJSON(DOC_KEY, doc);
@@ -442,17 +452,19 @@ export function pooledNet(list: any[], series: any[] = []) {
 }
 
 // Everything the panel needs to judge how reliable a decision and the Vision AI result are.
-function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, learning: any, now: number, binding: any = null) {
+// Every chart is checked on its own: the stale / mismatch notes of `tf` only ever come from the analysis of
+// `symbol` `tf`. The other timeframe only feeds the (informational) 15m / 1h trend comparison.
+function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, learning: any, now: number, binding: any = null, symbol: string | null = null) {
   if (!math) return null;
   const ms = (TIMEFRAMES as any)[tf];
   const lag = Math.max(0, Math.round((expectedLastOpen(tf, now) - math.openTime) / ms));
-  const mtf = mtfReport(tf, m15, m1h, now);
+  const mtf = mtfReport(tf, m15, m1h, now, symbol ?? math.symbol ?? null);
   const checklist = decisionChecklist(math, { volume: math.volumeCheck ?? null, mtf });
   const vCheck = visionDataCheck(math, vision, tf, now);
   const stale: string[] = [];
   if (lag > 0) stale.push(`matematiksel analiz ${lag} mum geride (ESKİ VERİ)`);
   if (vision?.ok && vCheck.status === "STALE") stale.push(`görsel AI sonucu eski muma ait (${Math.max(0, Math.round((expectedLastOpen(tf, now) - vision.candleOpenTime) / ms))} mum geride)`);
-  for (const t of mtf.stale) if (t !== tf) stale.push(`${t} analizi en son kapanan mumda değil`);
+  // The other timeframe's state is not this chart's data problem (15m and 1h are validated separately).
   const fetchedAt = math.data?.fetchedAt;
   if (Number.isFinite(fetchedAt) && now - fetchedAt > ms + 5 * 60_000) stale.push(`Binance verisi ${Math.round((now - fetchedAt) / 60_000)} dk önce alındı`);
   if (learning?.generatedAt && now - learning.generatedAt > 3 * 3_600_000) stale.push(`öğrenme raporu ${Math.round((now - learning.generatedAt) / 3_600_000)} saat önce oluşturuldu`);
@@ -467,8 +479,10 @@ function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, 
   if (binding?.status === "CANDLE" || binding?.status === "UNBOUND") W("error", `UYUŞMAZLIK: ${binding.reasons.join("; ")}`);
   if (vCheck.status === "STALE") W("warn", "ESKİ VERİ: görsel AI sonucu en son kapanan muma ait değil; güncel sinyal değildir");
   if (vCheck.status === "MISMATCH") W("error", `VERİ UYUŞMAZLIĞI: ${vCheck.checks.filter((c: any) => c.ok === false).map((c: any) => c.label + " — " + c.detail).join("; ")}`);
-  if (mtf.status === "CONFLICT") W("warn", `ZAMAN DİLİMİ UYUMSUZLUĞU: 15m ${mtf.t15}, 1h ${mtf.t1h}`);
-  if (mtf.stale.length) W("warn", `${mtf.stale.join(", ")} analizi güncel değil; 15m / 1h karşılaştırması eksik olabilir`);
+  if (mtf.status === "CONFLICT") W("info", `15m / 1h trend farklı: 15m ${mtf.t15}, 1h ${mtf.t1h} — iki ayrı analiz; veri hatası değildir, kararı değiştirmez`);
+  const other = tf === "15m" ? "1h" : "15m";
+  const oc = mtf.checks?.[other];
+  if (oc && oc.status !== "CURRENT") W("info", `${other} analizi ${oc.label}${oc.reason ? ` (${oc.reason})` : ""}; ${tf} analizi bundan etkilenmez, yalnızca 15m / 1h trend karşılaştırması yapılmadı`);
   if (!math.volumeCheck) W("info", "Hacim raporu bir sonraki sunucu taramasında oluşacak");
   else if (math.volumeCheck.state === "WEAK") W("info", "Hacim zayıf: son kapanan mum 20 mum ortalamasının belirgin altında");
   if (learning && learning.calibration && !learning.calibration.calibrated) W("info", "Skor dilimleri KALİBRE EDİLMEDİ: tahmini skor gerçek kazanma olasılığı değildir");
@@ -576,7 +590,10 @@ export async function chartView(now = Date.now()) {
           }
         : null;
       const learnSum = learningSummary(learning?.combos?.[key]);
-      const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now, binding);
+      const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now, binding, s);
+      // Trade signal of this chart only: UYUŞMAZLIK / VERİ UYUŞMAZLIĞI / ESKİ VERİ → BEKLE (math decision unchanged).
+      const signal = signalGate(math, binding, s, tf, { dataStatus: reliability?.vision?.status ?? null, now });
+      if (reliability && signal.held) reliability.warnings.unshift({ level: "error", text: `İŞLEM SİNYALİ BEKLE: matematik ${signal.mathAction}, ancak ${signal.label} — ${signal.reasons.join("; ")}` });
       // A result whose data does not match Binance (VERİ UYUŞMAZLIĞI) is never presented as current either.
       if (visionStatus && reliability) Object.assign(visionStatus, { dataStatus: reliability.vision.status, dataLabel: reliability.vision.label, current: visionStatus.current && reliability.vision.status === "CURRENT" });
       if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
@@ -589,6 +606,7 @@ export async function chartView(now = Date.now()) {
         comparison,
         visionStatus,
         binding,
+        signal,
         // Historical Vision AI results (newest first, compact); kept forever in Blobs, shown as history only.
         visionHistory: {
           total: vHist.length,

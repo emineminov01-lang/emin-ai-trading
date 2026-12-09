@@ -3,7 +3,8 @@
 //
 //   • volumeReport       real Binance volume of the closed candle against the 20 candles before it; breakout /
 //                        retest volume confirmation
-//   • trendAlignment     15m and 1h trend of the same coin; ZAMAN DİLİMİ UYUMSUZLUĞU when they disagree
+//   • trendAlignment     15m and 1h trend of the same coin; TREND FARKLI when they disagree (information only)
+//   • tfCheck            validation of one timeframe's analysis on its own (coin, timeframe, candle length, freshness)
 //   • decisionChecklist  the seven LONG/SHORT conditions (trend, confirmed pattern, momentum, volume, support /
 //                        resistance distance, risk/reward, higher timeframe) for the math engine's candidate
 //   • visionDataCheck    Vision AI read the same newest closed candle and the same close as Binance?
@@ -121,7 +122,8 @@ export function trendAlignment(t15, t1h) {
   if (!t15 || !t1h) return { status: "UNKNOWN", label: "VERİ YOK", t15: t15 ?? null, t1h: t1h ?? null };
   if (t15 === t1h) return { status: "ALIGNED", label: `UYUMLU (${TREND_TR[t15] ?? t15})`, t15, t1h, direction: t15 };
   if (t15 === "SIDEWAYS" || t1h === "SIDEWAYS") return { status: "NEUTRAL", label: "KISMİ — bir zaman dilimi yatay", t15, t1h };
-  return { status: "CONFLICT", label: "ZAMAN DİLİMİ UYUMSUZLUĞU", t15, t1h };
+  // Not a data error: 15m and 1h are separate analyses and their trends may legitimately differ.
+  return { status: "CONFLICT", label: "TREND FARKLI (15m / 1h)", t15, t1h };
 }
 
 // Does the higher timeframe support the candidate direction of `tf`?
@@ -135,25 +137,63 @@ export function higherTfCheck(tf, candidate, higherTrend) {
   return { status: "AGAINST", label: `${htf} trendi ${TREND_TR[higherTrend]}: ${candidate} yönüne TERS`, factor: MTF_FACTOR.AGAINST, htf, trend: higherTrend };
 }
 
+// Validation of ONE timeframe's math entry on its own: it must be the analysis of `expectTf` (and of `symbol` when
+// given), its candle must last exactly one `expectTf` candle and it must be on the newest closed candle at `now`.
+//   CURRENT  valid and on the newest closed candle
+//   STALE    valid, but an older candle (ESKİ VERİ)
+//   INVALID  another coin / timeframe, or a candle of the wrong length → never used
+//   MISSING  no analysis (e.g. the Binance request of that timeframe failed)
+// A problem of one timeframe is reported for that timeframe only; it never changes the other one.
+export const TF_CHECK_TR = { CURRENT: "GÜNCEL", STALE: "ESKİ VERİ", INVALID: "GEÇERSİZ", MISSING: "VERİ YOK" };
+export function tfCheck(m, expectTf, symbol = null, now = Date.now()) {
+  const ms = TIMEFRAMES[expectTf];
+  const out = (status, reason = null) => ({ tf: expectTf, status, label: TF_CHECK_TR[status], ok: status === "CURRENT", usable: status === "CURRENT", reason, openTime: m?.openTime ?? null, closeTime: m?.closeTime ?? null });
+  if (!m || !m.trend) return out("MISSING", `${expectTf} analizi yok`);
+  if (m.tf !== undefined && m.tf !== expectTf) return out("INVALID", `${expectTf} yerine ${m.tf} analizi verildi`);
+  if (symbol && m.symbol !== undefined && m.symbol !== symbol) return out("INVALID", `${symbol} yerine ${m.symbol} analizi verildi`);
+  if (m.data?.interval !== undefined && m.data.interval !== null && m.data.interval !== expectTf) return out("INVALID", `${expectTf} analizi ${m.data.interval} mumlarıyla yapılmış`);
+  if (!Number.isFinite(m.openTime) || (ms && m.openTime % ms !== 0)) return out("INVALID", `${expectTf} mum açılış zamanı geçersiz`);
+  if (ms && Number.isFinite(m.closeTime) && m.closeTime !== m.openTime + ms - 1) return out("INVALID", `${expectTf} mum süresi hatalı`);
+  if (m.openTime !== expectedOpen(expectTf, now)) return out("STALE", `${expectTf} analizi en son kapanan mumda değil`);
+  return out("CURRENT");
+}
+
 // 15m / 1h report of one coin for timeframe `tf`. m15 / m1h are math entries (summarizeChart + openTime).
-// A timeframe whose analysis is not on its newest closed candle is reported as stale.
-export function mtfReport(tf, m15, m1h, now = Date.now()) {
+// Each timeframe is validated separately (tfCheck); only a current, valid analysis of the other timeframe is
+// used for the trend comparison. The comparison is information only: it never changes the decision and never
+// marks the data of `tf` as wrong.
+export function mtfReport(tf, m15, m1h, now = Date.now(), symbol = null) {
+  const sym = symbol ?? (tf === "15m" ? m15?.symbol : m1h?.symbol) ?? null;
+  const c15 = tfCheck(m15, "15m", sym, now);
+  const c1h = tfCheck(m1h, "1h", sym, now);
   const stale = [];
-  if (m15 && m15.openTime !== expectedOpen("15m", now)) stale.push("15m");
-  if (m1h && m1h.openTime !== expectedOpen("1h", now)) stale.push("1h");
-  const t15 = m15?.trend?.direction ?? null;
-  const t1h = m1h?.trend?.direction ?? null;
+  if (c15.status === "STALE") stale.push("15m");
+  if (c1h.status === "STALE") stale.push("1h");
+  const invalid = [c15, c1h].filter((c) => c.status === "INVALID").map((c) => c.tf);
+  const ok15 = c15.status === "CURRENT" || c15.status === "STALE";
+  const ok1h = c1h.status === "CURRENT" || c1h.status === "STALE";
+  const t15 = ok15 ? m15.trend.direction ?? null : null;
+  const t1h = ok1h ? m1h.trend.direction ?? null : null;
   const own = tf === "15m" ? m15 : m1h;
-  const candidate = own?.decision?.candidate ?? null;
-  const align = trendAlignment(t15, t1h);
-  const htf = higherTfCheck(tf, candidate, tf === "15m" ? (stale.includes("1h") ? null : t1h) : null);
+  const ownCheck = tf === "15m" ? c15 : c1h;
+  const otherCheck = tf === "15m" ? c1h : c15;
+  const candidate = ownCheck.status === "INVALID" ? null : own?.decision?.candidate ?? null;
+  // The trends are only compared when both analyses are valid and current.
+  const align = c15.usable && c1h.usable ? trendAlignment(t15, t1h) : { ...trendAlignment(null, null), t15, t1h };
+  const htf = higherTfCheck(tf, candidate, tf === "15m" ? (c1h.usable ? t1h : null) : null);
   return {
     ...align,
-    score15: m15?.trend?.score ?? null,
-    score1h: m1h?.trend?.score ?? null,
-    candle15: m15?.openTime ?? null,
-    candle1h: m1h?.openTime ?? null,
+    informational: true,
+    note: "15m ve 1h ayrı ayrı analiz edilir ve ayrı ayrı doğrulanır. Trend farkı veri hatası değildir; kararı değiştirmez.",
+    score15: ok15 ? m15.trend.score ?? null : null,
+    score1h: ok1h ? m1h.trend.score ?? null : null,
+    candle15: ok15 ? m15.openTime : null,
+    candle1h: ok1h ? m1h.openTime : null,
+    checks: { "15m": c15, "1h": c1h },
+    own: ownCheck,
+    other: otherCheck,
     stale,
+    invalid,
     candidate,
     higher: htf,
   };
@@ -242,7 +282,7 @@ export function decisionChecklist(math, { volume = null, mtf = null } = {}) {
     gradeLabel = "İŞLEM YOK (BEKLE)";
   } else if (htf?.status === "AGAINST") {
     grade = "WEAK";
-    gradeLabel = "ZAYIF — ZAMAN DİLİMİ UYUMSUZLUĞU";
+    gradeLabel = "ZAYIF — 1h trendi aday yöne ters";
   } else if (!failed.length && checks.every((c) => c.ok === true || c.key === "htf")) {
     grade = htf?.status === "SUPPORT" || htf?.status === "NA" ? "STRONG" : "MEDIUM";
     gradeLabel = grade === "STRONG" ? "GÜÇLÜ" : "ORTA — üst zaman dilimi onayı yok";
@@ -277,13 +317,19 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
   const ms = TIMEFRAMES[tf];
   const exp = expectedOpen(tf, now);
   const vd = vision.data ?? {};
-  const same = !!math && vision.candleOpenTime === math.openTime;
+  // Coin and timeframe of the result: a 15m and a 1h candle can open at the same moment, so the open time alone
+  // never identifies the candle. A result of another coin / timeframe is always VERİ UYUŞMAZLIĞI.
+  const wrongTf = (vision.tf !== undefined && vision.tf !== tf) || (!!vd.interval && vd.interval !== tf);
+  const wrongSym = !!math?.symbol && vision.symbol !== undefined && vision.symbol !== math.symbol;
+  const wrongClose = !!math && Number.isFinite(vision.candleCloseTime) && Number.isFinite(math.closeTime) && vision.candleOpenTime === math.openTime && vision.candleCloseTime !== math.closeTime;
+  const same = !!math && !wrongTf && !wrongSym && !wrongClose && vision.candleOpenTime === math.openTime;
   // Binance reference of the Vision AI candle: the current math analysis when it is the same candle, otherwise
   // what was stored for that candle when the Vision AI ran.
   const refClose = same ? math.close : Number.isFinite(vd.mathClose) ? vd.mathClose : null;
   const refDir = same && math.candle ? sign(math.candle.close - math.candle.open) : Number.isFinite(vd.lastCandleDir) ? vd.lastCandleDir : null;
   const checks = [];
   const add = (key, label, ok, detail) => checks.push({ key, label, ok, detail });
+  add("identity", "Coin / zaman dilimi / kapanış", !(wrongTf || wrongSym || wrongClose), wrongTf ? `görsel AI ${vision.tf ?? vd.interval} grafiğini analiz etti, seçili ${tf}` : wrongSym ? `görsel AI ${vision.symbol}, matematik ${math.symbol}` : wrongClose ? "aynı açılış zamanı, farklı mum kapanış zamanı" : `${vision.symbol ?? math?.symbol ?? "—"} ${tf}`);
   add("newest", "En son kapanan mum", vision.candleOpenTime === exp, vision.candleOpenTime === exp ? "görsel AI en son kapanan mumu analiz etti" : `görsel AI'nin mumu ${Math.max(0, Math.round((exp - vision.candleOpenTime) / ms))} mum geride`);
   add("sameCandle", "Matematikle aynı mum", math ? same : null, !math ? "matematiksel analiz yok" : same ? "aynı mum zaman damgası" : `matematik ${new Date(math.openTime).toISOString().slice(11, 16)} UTC, görsel AI ${new Date(vision.candleOpenTime).toISOString().slice(11, 16)} UTC açılışlı mum`);
   if (Number.isFinite(vd.imageTo)) {
@@ -311,7 +357,7 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
   const mismatch = checks.some((c) => dataKeys.includes(c.key) && c.ok === false && !(c.key === "sameCandle" && vision.candleOpenTime < (math?.openTime ?? 0)));
   const older = vision.candleOpenTime < exp || (!!math && vision.candleOpenTime < math.openTime);
   const newer = vision.candleOpenTime > exp || (!!math && vision.candleOpenTime > math.openTime);
-  const status = older ? "STALE" : mismatch || newer ? "MISMATCH" : "CURRENT";
+  const status = wrongTf || wrongSym || wrongClose ? "MISMATCH" : older ? "STALE" : mismatch || newer ? "MISMATCH" : "CURRENT";
   return { status, label: DATA_STATUS[status], current: status === "CURRENT", checks, candleOpenTime: vision.candleOpenTime, expectedOpenTime: exp };
 }
 

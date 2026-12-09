@@ -35,6 +35,21 @@ export function candleTimes(openTime, closeTime, tf) {
   return { openTime, endTime: end, closedAt: Number.isFinite(end) ? end + 1 : null };
 }
 
+// The math analysis itself must belong to the requested coin / timeframe and its candle must last exactly one
+// `tf` candle (a 15m and a 1h candle can share the same open time, so the open time alone never identifies a
+// candle). Returns the reasons it does not (empty = valid). Older entries without symbol / tf are accepted.
+export function mathIdentityIssues(math, symbol, tf) {
+  if (!math) return [];
+  const ms = BIND_TF_MS[tf];
+  const out = [];
+  if (math.symbol !== undefined && math.symbol !== symbol) out.push(`matematiksel analiz farklı coine ait: ${math.symbol}, seçili ${symbol}`);
+  if (math.tf !== undefined && math.tf !== tf) out.push(`matematiksel analiz farklı zaman dilimine ait: ${math.tf}, seçili ${tf}`);
+  if (math.data?.interval !== undefined && math.data.interval !== null && math.data.interval !== tf) out.push(`matematiksel analizin Binance verisi ${math.data.interval} mumları, seçili ${tf}`);
+  if (!Number.isFinite(math.openTime)) out.push("matematiksel analizde mum açılış zamanı yok");
+  else if (ms && Number.isFinite(math.closeTime) && math.closeTime !== math.openTime + ms - 1) out.push(`matematiksel analizin mum süresi ${tf} değil`);
+  return out;
+}
+
 export function bindVision(math, vision, symbol, tf, now = Date.now()) {
   const ms = BIND_TF_MS[tf];
   const expected = ms ? Math.floor(now / ms) * ms - ms : null;
@@ -45,9 +60,12 @@ export function bindVision(math, vision, symbol, tf, now = Date.now()) {
   const reasons = [];
   if (vision.symbol !== symbol) reasons.push(vision.symbol ? `coin farklı: görsel AI ${vision.symbol}, seçili ${symbol}` : "görsel AI sonucunda coin bilgisi yok");
   if (vision.tf !== tf) reasons.push(vision.tf ? `zaman dilimi farklı: görsel AI ${vision.tf}, seçili ${tf}` : "görsel AI sonucunda zaman dilimi bilgisi yok");
+  if (vision.data?.interval && vision.data.interval !== tf) reasons.push(`görsel AI görüntüsü ${vision.data.interval} mumlarından çizilmiş, seçili ${tf}`);
   if (!Number.isFinite(vision.candleOpenTime) || !Number.isFinite(vision.candleCloseTime)) reasons.push("görsel AI sonucunda mum açılış / kapanış zamanı yok");
   else if (ms && vision.candleCloseTime !== vision.candleOpenTime + ms - 1) reasons.push(`mum süresi ${tf} değil`);
   if (!(vision.schema >= VISION_SCHEMA)) reasons.push("sonuç eski bir sürüm tarafından yazılmış; doğrulanamaz");
+  // The math side must be the analysis of this very coin / timeframe as well.
+  reasons.push(...mathIdentityIssues(math, symbol, tf));
   if (reasons.length) return out("UNBOUND", { vision: vt, reasons });
   if (!math) return out("CANDLE", { vision: vt, reasons: ["matematiksel analiz yok; görsel AI sonucu bir mumla eşleştirilemedi"] });
   if (vision.candleOpenTime !== math.openTime || vision.candleCloseTime !== math.closeTime) {
@@ -59,6 +77,56 @@ export function bindVision(math, vision, symbol, tf, now = Date.now()) {
   }
   if (math.openTime !== expected) return out("STALE", { vision: vt, reasons: [`aynı mum, ancak en son kapanan mum ${isoMin(expected + ms)} kapanışlı; sonuç eski`] });
   return out("MATCHED", { vision: vt, reasons: [] });
+}
+
+// Trade signal shown for one coin / timeframe. The math engine stays the decision maker; this gate only ever
+// turns its LONG / SHORT into BEKLE, never the other way round, and never touches another coin / timeframe.
+//   NONE      no Vision AI result for this chart → the math decision is shown (görsel AI: ANALİZ YOK)
+//   MATCHED   same coin, timeframe and newest closed candle → the math decision is shown
+//   MISMATCH  UYUŞMAZLIK (coin, timeframe or candle close time differ, or not verifiable) → BEKLE
+//   DATA      VERİ UYUŞMAZLIĞI (the Vision AI read other data than Binance on the same candle) → BEKLE
+//   STALE     ESKİ VERİ (the math analysis is not on the newest closed candle) → BEKLE
+//   NO_DATA   no valid math analysis of this chart → BEKLE
+// `binding` = bindVision(math, vision, symbol, tf, now); `dataStatus` = visionDataCheck(...).status.
+export const GATE_TR = { NONE: "ANALİZ YOK", MATCHED: "EŞLEŞTİ", MISMATCH: "UYUŞMAZLIK", DATA: "VERİ UYUŞMAZLIĞI", STALE: "ESKİ VERİ", NO_DATA: "VERİ YOK" };
+export const GATE_RULE = "İşlem sinyali matematiksel motordan gelir. Coin, zaman dilimi veya mum kapanış zamanı uyuşmuyorsa, veri eskiyse ya da doğrulanamıyorsa sinyal BEKLE olur. Otomatik işlem kapalıdır; emir gönderilmez.";
+export function signalGate(math, binding, symbol, tf, { dataStatus = null, now = Date.now() } = {}) {
+  const ms = BIND_TF_MS[tf];
+  const mathAction = math?.decision?.action ?? null;
+  const ident = mathIdentityIssues(math, symbol, tf);
+  let status;
+  let reasons = [];
+  if (!math || !mathAction || !ms) {
+    status = "NO_DATA";
+    reasons = [`${symbol} ${tf} için geçerli matematiksel analiz yok`];
+  } else if (ident.length) {
+    status = "MISMATCH";
+    reasons = ident;
+  } else if (math.openTime !== Math.floor(now / ms) * ms - ms || binding?.status === "STALE") {
+    status = "STALE";
+    const lag = Math.max(0, Math.round((Math.floor(now / ms) * ms - ms - math.openTime) / ms));
+    reasons = [`matematiksel analiz en son kapanan ${tf} mumunda değil (${lag} mum geride)`];
+  } else if (binding?.status === "CANDLE" || binding?.status === "UNBOUND") {
+    status = "MISMATCH";
+    reasons = binding.reasons?.length ? binding.reasons : ["görsel AI ile matematiksel analiz eşleştirilemedi"];
+  } else if (binding?.status === "MATCHED" && dataStatus === "MISMATCH") {
+    status = "DATA";
+    reasons = ["görsel AI'nin okuduğu veri Binance verisiyle uyuşmuyor"];
+  } else status = binding?.status === "MATCHED" ? "MATCHED" : "NONE";
+  const hold = status === "MISMATCH" || status === "DATA" || status === "STALE" || status === "NO_DATA";
+  return {
+    symbol,
+    tf,
+    action: hold ? "BEKLE" : mathAction,
+    mathAction,
+    held: hold && !!mathAction && mathAction !== "BEKLE",
+    status,
+    label: GATE_TR[status],
+    reasons,
+    candleOpenTime: math?.openTime ?? null,
+    candleCloseTime: math?.closeTime ?? null,
+    rule: GATE_RULE,
+  };
 }
 
 function firstJson(text) {
