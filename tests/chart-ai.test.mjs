@@ -715,11 +715,12 @@ test("A: a Vision AI result from an older (or newer) candle is never current; sa
 test("A: dashboard shows old-candle Vision AI as history, never as a coloured LONG/SHORT", () => {
   const html = readFileSync(join(here, "../public/index.html"), "utf8");
   const row = html.slice(html.indexOf("function caiRow"), html.indexOf("function caiStatsLine"));
-  assert.match(row, /const vCur=caiVisionCurrent\(c\);/);
+  assert.match(row, /const vSt=caiVisionState\(c\),vCur=vSt==="CURRENT";/);
   assert.match(row, /vis=v\?\.ok\?\(vCur\?`<b class="\$\{actCls\(v\.bias\)\}">/, "coloured bias only when current");
   assert.match(row, /güncel değil/);
   assert.match(row, /const warn=vCur&&/);
-  assert.match(html, /function caiVisionCurrent\(c\)\{[\s\S]{0,160}c\.visionStatus\?\.current===true[\s\S]{0,80}Math\.floor\(Date\.now\(\)\/ms\)\*ms-ms/, "server flag and browser clock both required");
+  assert.match(html, /function caiVisionCurrent\(c\)\{\s*return caiVisionState\(c\)==="CURRENT";/);
+  assert.match(html, /function caiVisionState\(c\)\{[\s\S]{0,200}Math\.floor\(Date\.now\(\)\/ms\)\*ms-ms\)return "STALE";[\s\S]{0,120}c\.visionStatus\?\.current===true\)return "CURRENT";\s*return "STALE";/, "server flag and browser clock both required");
   assert.match(html, /const bCls=vCur\?actCls\(v\?\.bias\):"muted";/);
   assert.match(html, /Geçmiş görsel analiz \(güncel değil\)/);
   assert.match(html, /Görsel AI geçmişi/);
