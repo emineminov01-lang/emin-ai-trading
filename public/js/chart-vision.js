@@ -10,7 +10,56 @@ const BIASES = new Set(["LONG", "SHORT", "BEKLE"]);
 const VISION_VOLUMES = new Set(["HIGH", "NORMAL", "LOW"]);
 const DIRS = { bullish: 1, bearish: -1, neutral: 0 };
 
-export const AGREEMENT_TR = { MATCH: "UYUMLU", PARTIAL: "KISMEN UYUMLU", MISMATCH: "UYUMSUZ", NONE: "GÖRSEL ANALİZ YOK" };
+export const AGREEMENT_TR = { MATCH: "UYUMLU", PARTIAL: "KISMEN UYUMLU", MISMATCH: "UYUMSUZ", NONE: "ANALİZ YOK", CANDLE_MISMATCH: "UYUŞMAZLIK" };
+
+// Version of the stored Vision AI result. Results written by older deployments (no or lower schema) can still
+// be read and are kept in the history, but they are never bound to the current analysis.
+export const VISION_SCHEMA = 2;
+
+// Binding of a Vision AI result to the math analysis shown: same coin, same timeframe, same candle (open AND close
+// time) and that candle is the newest closed one at `now`. Pure; used by the server, the panel and the tests.
+//   NONE      ANALİZ YOK   no Vision AI result for this coin / timeframe
+//   UNBOUND   UYUŞMAZLIK   coin, timeframe or candle times missing / different, or written by an older version
+//   CANDLE    UYUŞMAZLIK   math and Vision AI analysed different candles
+//   STALE     ESKİ VERİ    same candle, but a newer candle has closed since (both results are old)
+//   MATCHED   EŞLEŞTİ      same coin, timeframe and newest closed candle
+export const BINDING_TR = { NONE: "ANALİZ YOK", UNBOUND: "UYUŞMAZLIK", CANDLE: "UYUŞMAZLIK", STALE: "ESKİ VERİ", MATCHED: "EŞLEŞTİ" };
+const BIND_TF_MS = { "15m": 900_000, "1h": 3_600_000 };
+const isoMin = (t) => (Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "—");
+
+// Start, end (last millisecond) and close moment of a candle.
+export function candleTimes(openTime, closeTime, tf) {
+  const ms = BIND_TF_MS[tf];
+  if (!Number.isFinite(openTime)) return null;
+  const end = Number.isFinite(closeTime) ? closeTime : ms ? openTime + ms - 1 : null;
+  return { openTime, endTime: end, closedAt: Number.isFinite(end) ? end + 1 : null };
+}
+
+export function bindVision(math, vision, symbol, tf, now = Date.now()) {
+  const ms = BIND_TF_MS[tf];
+  const expected = ms ? Math.floor(now / ms) * ms - ms : null;
+  const base = { symbol, tf, expectedOpenTime: expected, math: math ? candleTimes(math.openTime, math.closeTime, tf) : null, vision: null, reasons: [] };
+  const out = (status, extra = {}) => ({ ...base, ...extra, status, label: BINDING_TR[status], matched: status === "MATCHED" });
+  if (!vision || !vision.ok) return out("NONE", { reasons: ["Bu coin / zaman dilimi için görsel AI analizi yapılmadı"] });
+  const vt = candleTimes(vision.candleOpenTime, vision.candleCloseTime, tf);
+  const reasons = [];
+  if (vision.symbol !== symbol) reasons.push(vision.symbol ? `coin farklı: görsel AI ${vision.symbol}, seçili ${symbol}` : "görsel AI sonucunda coin bilgisi yok");
+  if (vision.tf !== tf) reasons.push(vision.tf ? `zaman dilimi farklı: görsel AI ${vision.tf}, seçili ${tf}` : "görsel AI sonucunda zaman dilimi bilgisi yok");
+  if (!Number.isFinite(vision.candleOpenTime) || !Number.isFinite(vision.candleCloseTime)) reasons.push("görsel AI sonucunda mum açılış / kapanış zamanı yok");
+  else if (ms && vision.candleCloseTime !== vision.candleOpenTime + ms - 1) reasons.push(`mum süresi ${tf} değil`);
+  if (!(vision.schema >= VISION_SCHEMA)) reasons.push("sonuç eski bir sürüm tarafından yazılmış; doğrulanamaz");
+  if (reasons.length) return out("UNBOUND", { vision: vt, reasons });
+  if (!math) return out("CANDLE", { vision: vt, reasons: ["matematiksel analiz yok; görsel AI sonucu bir mumla eşleştirilemedi"] });
+  if (vision.candleOpenTime !== math.openTime || vision.candleCloseTime !== math.closeTime) {
+    return out("CANDLE", {
+      vision: vt,
+      relation: vision.candleOpenTime < math.openTime ? "older" : "newer",
+      reasons: [`farklı mumlar: matematik ${isoMin(math.closeTime + 1)} kapanışlı, görsel AI ${isoMin(vision.candleCloseTime + 1)} kapanışlı mumu analiz etti`],
+    });
+  }
+  if (math.openTime !== expected) return out("STALE", { vision: vt, reasons: [`aynı mum, ancak en son kapanan mum ${isoMin(expected + ms)} kapanışlı; sonuç eski`] });
+  return out("MATCHED", { vision: vt, reasons: [] });
+}
 
 function firstJson(text) {
   if (typeof text !== "string") return null;

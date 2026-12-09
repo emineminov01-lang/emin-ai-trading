@@ -510,7 +510,11 @@ test("view: a stored analysis older than the newest closed candle is recomputed 
     assert.ok(view.refreshed.includes("BTC-15m"));
     assert.equal(btc.comparison.sameCandle, false);
     assert.equal(btc.comparison.candleOpenTime, a0.openTime, "comparison belongs to the Vision AI candle");
-    assert.equal(btc.comparison.status, vr.comparison.status, "stored same-candle comparison, not recomputed against a newer candle");
+    // Different candles → UYUŞMAZLIK; the comparison made with its own candle is kept, marked as historical.
+    assert.equal(btc.comparison.status, "CANDLE_MISMATCH");
+    assert.equal(btc.comparison.label, "UYUŞMAZLIK");
+    assert.equal(btc.comparison.historical.status, vr.comparison.status, "stored same-candle comparison kept, not recomputed against a newer candle");
+    assert.equal(btc.binding.status, "CANDLE");
     // Nothing from the live refresh is stored.
     assert.equal((await lib.readChartDoc(true)).latest["BTC-15m"].openTime, a0.openTime);
   } finally {

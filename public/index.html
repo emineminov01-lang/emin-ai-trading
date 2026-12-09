@@ -1107,6 +1107,9 @@ $("futSource").textContent="Vadeli sinyal servisine ulaşılamadı — sinyal g�
 // ---------- AI GRAFİK ANALİZİ (server computed; analysis only) ----------
 let caiData=null;
 let caiLoadedAt=0,caiLoading=null,caiRetry=null;
+// Vision AI request in progress ({key,seq,symbol,tf}). While it runs, the previous result of that coin /
+// timeframe is never shown as the new one (requirement: no old result used before the new one is complete).
+let caiPending=null,caiVisionSeq=0;
 // Times are shown in the device's time zone; Binance candles are UTC-aligned (15 dk / 1 saat).
 const TZ_LABEL=(()=>{try{const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;const off=-new Date().getTimezoneOffset();const p=n=>String(n).padStart(2,"0");return `${tz||"yerel saat"} (UTC${off>=0?"+":"-"}${p(Math.floor(Math.abs(off)/60))}:${p(Math.abs(off)%60)})`}catch(e){return "yerel saat"}})();
 const dateSecTR=t=>new Date(t).toLocaleString("tr-TR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -1121,7 +1124,30 @@ return Math.max(0,Math.round((Math.floor(Date.now()/ms)*ms-ms-c.math.openTime)/m
 // here, because the loaded data can stay on screen). Older results are history and never shown as LONG/SHORT.
 function caiVisionCurrent(c){
 const v=c.vision,ms=TIMEFRAMES[c.tf];
-return !!(v?.ok&&c.visionStatus?.current===true&&ms&&v.candleOpenTime===Math.floor(Date.now()/ms)*ms-ms);
+if(caiPending&&caiPending.key===c.key)return false;
+return !!(v?.ok&&c.visionStatus?.current===true&&ms&&v.candleOpenTime===Math.floor(Date.now()/ms)*ms-ms&&caiBound(c));
+}
+// The Vision AI result must name the same coin, timeframe and candle (open AND close time) as the math analysis.
+function caiBound(c){
+const v=c.vision,m=c.math;
+return !!(v?.ok&&m&&v.schema>=2&&v.symbol===c.symbol&&v.tf===c.tf&&v.candleOpenTime===m.openTime&&v.candleCloseTime===m.closeTime);
+}
+const caiIsPending=c=>!!(caiPending&&caiPending.key===c.key);
+const hmsTR=t=>new Date(t).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+// Start, end and close time of an analysed candle (Binance: end = last millisecond, close = end + 1 ms).
+function caiCandleTimes(open,tf,close){
+if(!Number.isFinite(open))return "—";
+const end=Number.isFinite(close)?close:open+TIMEFRAMES[tf]-1;
+return `başlangıç ${dateSecTR(open)} · bitiş ${hmsTR(end)} · kapanış ${hmsTR(end+1)}`;
+}
+// Why a Vision AI result is not bound to the math analysis shown (short form for the table row).
+function caiBindWhy(c){
+const v=c.vision,m=c.math;
+if(!v?.ok)return "analiz yok";
+if(v.symbol!==c.symbol||v.tf!==c.tf)return "coin / zaman dilimi eşleşmiyor";
+if(!(v.schema>=2)||!Number.isFinite(v.candleCloseTime))return "mum kapanış zamanı doğrulanamadı";
+if(m&&(v.candleOpenTime!==m.openTime||v.candleCloseTime!==m.closeTime))return `farklı mum: görsel AI ${hmTR(v.candleCloseTime+1)}, matematik ${hmTR(m.closeTime+1)} kapanışlı`;
+return "eşleştirilemedi";
 }
 const CAI_REL={same:"aynı mum",older:"farklı (eski) mum",newer:"farklı (daha yeni) mum",unknown:"mum karşılaştırılamadı"};
 function caiCandleSpan(open,tf,close){
@@ -1151,7 +1177,8 @@ const pend=m.patterns.filter(p=>p.status==="PENDING"&&p.dir);
 const pats=conf.length?conf.map(p=>esc(PATTERN_LABEL[p.type]||p.type)).join(", "):"<span class=\"muted\">onaylı yok</span>";
 const v=c.vision,cmp=c.comparison;
 const vCur=caiVisionCurrent(c);
-const vis=v?.ok?(vCur?`<b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>· ${esc(cmp?.label||"")}</small>`:(c.visionStatus?.dataStatus==="MISMATCH"?`<span class="red" title="Görsel AI'nin okuduğu veri Binance verisiyle uyuşmuyor">VERİ UYUŞMAZLIĞI · güncel değil</span>`:`<span class="muted" title="Bu görsel analiz en son kapanan muma ait değil; tarihsel kayıttır">eski mum ${hmTR((Number.isFinite(v.candleCloseTime)?v.candleCloseTime+1:v.candleOpenTime+TIMEFRAMES[c.tf]))} · güncel değil</span>`)):`<span class="muted">${v?.error?"kullanılamadı":"çalıştırılmadı"}</span>`;
+const vis=v?.ok?(vCur?`<b class="${actCls(v.bias)}">${esc(v.bias)}</b> <small>· ${esc(cmp?.label||"")}</small><br><small title="Görsel AI'nin analiz ettiği mumun kapanış saati">mum ${hmTR(v.candleCloseTime+1)}</small>`:!caiBound(c)?`<span class="red" title="Görsel AI ile matematiksel analiz aynı coin / zaman dilimi / mumu analiz etmiyor">UYUŞMAZLIK · ${esc(caiBindWhy(c))} · güncel değil</span>`:(c.visionStatus?.dataStatus==="MISMATCH"?`<span class="red" title="Görsel AI'nin okuduğu veri Binance verisiyle uyuşmuyor">VERİ UYUŞMAZLIĞI · güncel değil</span>`:`<span class="muted" title="Bu görsel analiz en son kapanan muma ait değil; tarihsel kayıttır">eski mum ${hmTR((Number.isFinite(v.candleCloseTime)?v.candleCloseTime+1:v.candleOpenTime+TIMEFRAMES[c.tf]))} · güncel değil</span>`)):`<b class="muted">ANALİZ YOK</b>${v?.error?` <small class="muted">(son deneme başarısız)</small>`:""}`;
+const visCell=caiIsPending(c)?`<span class="warn">ANALİZ SÜRÜYOR</span><br><small class="muted">önceki sonuç kullanılmıyor</small>`:vis;
 const warn=vCur&&cmp&&cmp.sameCandle&&cmp.status!=="MATCH"?` <span class="warn" title="Görsel AI ile uyuşmazlık">⚠</span>`:"";
 const lag=caiLag(c);
 return `<tr data-key="${c.key}" style="cursor:pointer">
@@ -1160,7 +1187,7 @@ return `<tr data-key="${c.key}" style="cursor:pointer">
 <td class="${trendCls(m.trend.direction)}">${TREND_TR[m.trend.direction]}<br><small>${esc(m.trend.labels.join(" · ")||"—")}</small></td>
 <td class="num"><span class="green">${fmtPrice(m.nearestSupport)}</span><br><span class="red">${fmtPrice(m.nearestResistance)}</span></td>
 <td>${d.action==="BEKLE"?`BEKLE <small>(aday ${d.candidate})</small>`:`<b class="${actCls(d.action)}">${d.action}</b>`}</td>
-<td>${vis}</td>
+<td>${visCell}</td>
 <td><span class="tag ${d.action==="LONG"?"buy":d.action==="SHORT"?"sell":"neutral"}">${d.action}</span>${warn}${caiRowFlags(c)}</td>
 <td class="num">${d.scores.confidence}<small>/100</small></td>
 <td class="num">${caiSuccess(c)}</td></tr>`;
@@ -1209,6 +1236,7 @@ const candleHtml=`<div><div class="note"><b>Mum zaman damgası uyumu</b> · ${C.
 <tr><td>En son kapanan mum</td><td>${tm(C.expectedOpenTime)}</td></tr>
 <tr><td>${eq(C.mathOpenTime,C.expectedOpenTime)} Matematiksel analiz</td><td>${tm(C.mathOpenTime)}</td></tr>
 <tr><td>${eq(C.visionOpenTime,C.mathOpenTime)} Görsel AI</td><td>${tm(C.visionOpenTime)}</td></tr>
+<tr><td>${eq(C.visionCloseTime,C.mathCloseTime)} Kapanış zamanı (görsel AI / matematik)</td><td>${Number.isFinite(C.visionCloseTime)?hmsTR(C.visionCloseTime+1):"—"} / ${Number.isFinite(C.mathCloseTime)?hmsTR(C.mathCloseTime+1):"—"}</td></tr>
 <tr><td>${eq(C.imageLastOpenTime,C.visionOpenTime)} Görüntünün son mumu</td><td>${tm(C.imageLastOpenTime)}</td></tr>
 </table></div>`;
 const volHtml=Vol?`<div><div class="note"><b>Hacim uyumu</b> · Binance gerçek hacmi · ${Vol.confirmed?'<span class="green">hacim onayı VAR</span>':'<span class="warn">hacim onayı YOK</span>'}${D?.volume?.vision?` · görsel AI: ${esc(D.volume.vision)}`:""}</div>
@@ -1267,8 +1295,13 @@ const v=c.vision,cmp=c.comparison,vCur=caiVisionCurrent(c),rel=c.visionStatus?.r
 const VH=c.visionHistory||{total:0,recent:[]};
 const historyHtml=VH.total?`<div class="note"><b>Görsel AI geçmişi</b> · ${VH.total} kayıt (tarihsel, silinmez; karar üretmez)</div><div class="scroll"><table class="compact"><thead><tr><th>Mum</th><th>Görsel karar</th><th>Uyum (o mumla)</th><th>Çalıştırma</th></tr></thead><tbody>${VH.recent.map(h=>`<tr class="muted"><td>${Number.isFinite(h.candleOpenTime)?caiCandleSpan(h.candleOpenTime,c.tf,h.candleCloseTime):"—"}</td><td>${esc(h.bias||"—")} <small>${esc(TREND_TR[h.trend]||h.trend||"")}</small></td><td>${esc(h.agreementLabel||"—")}${h.score!==null&&h.score!==undefined?` <small>(${h.score})</small>`:""}${h.dataStatus?` <small>· ${esc(h.dataStatus)}</small>`:""}</td><td>${dateTR(h.at)}</td></tr>`).join("")}</tbody></table></div>`:"";
 const bCls=vCur?actCls(v?.bias):"muted";
-const visionHtml=v?.ok?`
+const B=c.binding||null;
+const pendHtml=caiIsPending(c)?`<div class="note warn"><b>ANALİZ SÜRÜYOR</b> · ${esc(c.symbol)} ${esc(c.tf)} için yeni görsel AI analizi tamamlanmadı; aşağıdaki önceki sonuç yeni sonuç olarak kullanılmıyor.</div>`:"";
+const bindHtml=v?.ok?`<div class="note"><b>Eşleştirme</b> · ${esc(v.symbol||"coin yok")} ${esc(v.tf||"zaman dilimi yok")} · ${vCur?'<span class="green">EŞLEŞTİ (aynı coin, zaman dilimi ve en son kapanan mum)</span>':!caiBound(c)?`<span class="red">UYUŞMAZLIK — ${esc(caiBindWhy(c))}</span>`:'<span class="warn">ESKİ VERİ — güncel değil</span>'}${B&&B.reasons&&B.reasons.length&&!vCur?`<ul class="reasons">${B.reasons.map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul>`:""}</div>
+<div class="note">Analiz edilen mum (görsel AI): ${caiCandleTimes(v.candleOpenTime,c.tf,v.candleCloseTime)}<br>Analiz edilen mum (matematik): ${caiCandleTimes(m.openTime,c.tf,m.closeTime)}</div>`:"";
+const visionHtml=v?.ok?`${pendHtml}
 <div class="note"><b>${vCur?"Görsel AI":"Geçmiş görsel analiz (güncel değil)"} (${esc(v.model)})</b> · ${dateTR(v.at)}${vCur?"":` · <span class="warn">${esc(CAI_REL[rel]||CAI_REL.unknown)} için yapıldı; en son kapanan mumun sonucu değildir ve sinyal olarak kullanılmaz</span>`}${v.cached?" · önbellek":""}</div>
+${bindHtml}
 <table class="compact">
 <tr><td>Görsel karar</td><td><b class="${bCls}">${esc(v.bias)}</b>${vCur?"":" <small>(tarihsel)</small>"} <small>(modelin kendi tahmini güveni ${v.confidence??"—"}/100)</small></td></tr>
 <tr><td>Görsel trend</td><td class="${trendCls(v.trend)}">${TREND_TR[v.trend]||esc(v.trend)}</td></tr>
@@ -1278,8 +1311,8 @@ const visionHtml=v?.ok?`
 <tr><td>SHORT bölgesi</td><td>${v.shortZone?fmtPrice(v.shortZone.from)+" – "+fmtPrice(v.shortZone.to):"—"}</td></tr>
 </table>
 <div class="note">${esc(v.summary||"")}</div>
-${cmp?`<div class="note"><b>${vCur?"Karşılaştırma":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b> (uyum ${cmp.score}/100)<ul class="reasons">${cmp.matches.map(x=>`<li class="green">${esc(x)}</li>`).join("")}${cmp.mismatches.map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul></div>`:""}`
-:`<div class="note">${v?.error?esc(v.error):"Bu grafik için henüz görsel AI analizi yapılmadı. \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."}</div>`;
+${cmp?`<div class="note"><b>${cmp.status==="CANDLE_MISMATCH"?"Matematik / görsel AI eşleştirmesi":vCur?"Karşılaştırma":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b>${cmp.score!==null&&cmp.score!==undefined?` (uyum ${cmp.score}/100)`:""}<ul class="reasons">${(cmp.matches||[]).map(x=>`<li class="green">${esc(x)}</li>`).join("")}${(cmp.mismatches||[]).map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul>${cmp.historical?`<small class="muted">O mumun kendi matematiksel analiziyle yapılan tarihsel karşılaştırma: ${esc(cmp.historical.label||"—")}${cmp.historical.score!==null&&cmp.historical.score!==undefined?" ("+cmp.historical.score+"/100)":""} — güncel karar için kullanılmaz</small>`:""}</div>`:""}`
+:`${pendHtml}<div class="note"><b>ANALİZ YOK</b> · ${esc(c.symbol)} ${esc(c.tf)} için görsel AI analizi yapılmadı.${v?.error?" Son deneme: "+esc(v.error):" \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."} Matematiksel analizin mumu: ${caiCandleTimes(m.openTime,c.tf,m.closeTime)}</div>`;
 const D=m.data||{},VD=v?.ok?(v.data||{}):null,lag=caiLag(c);
 const visionCandle=v?.ok&&Number.isFinite(v.candleOpenTime)?v.candleOpenTime:null;
 const dataHtml=`
@@ -1290,7 +1323,7 @@ const dataHtml=`
 <tr><td>Güncellik</td><td>${lag===0?'<span class="green">en son kapanan mum</span>':lag?`<span class="warn">${lag} mum geride — en son kapanan mum ${hmTR(Math.floor(Date.now()/TIMEFRAMES[c.tf])*TIMEFRAMES[c.tf])} kapanışlı</span>`:"—"}</td></tr>
 <tr><td>Veri kaynağı</td><td>${esc(D.market||"Binance spot")}${D.source?" · "+esc(D.source):""} · ${D.candles?D.candles+" mum ("+dateTR(D.firstOpenTime)+" – "+dateTR(D.lastCloseTime+1)+")":"—"}</td></tr>
 <tr><td>Analiz zamanı</td><td>${dateSecTR(m.checkedAt)} <small>(${m.live?"panel için canlı hesaplandı":"sunucu taraması"})</small>${D.fetchedAt?` · Binance verisi ${dateSecTR(D.fetchedAt)}`:""}</td></tr>
-<tr><td>Görsel AI'nin mumu</td><td>${visionCandle===null?"—":`${caiCandleSpan(visionCandle,c.tf,v.candleCloseTime)} · çalıştırma ${dateSecTR(v.at)}${vCur?' · <span class="green">aynı mum (en son kapanan)</span>':` · <span class="warn">${esc(CAI_REL[rel]||CAI_REL.unknown)} — güncel değil; karşılaştırma o mumun matematiksel analiziyle yapıldı</span>`}`}</td></tr>
+<tr><td>Görsel AI'nin mumu</td><td>${visionCandle===null?"ANALİZ YOK":`${caiCandleSpan(visionCandle,c.tf,v.candleCloseTime)} · çalıştırma ${dateSecTR(v.at)}${vCur?' · <span class="green">aynı mum (en son kapanan)</span>':` · <span class="warn">${esc(CAI_REL[rel]||CAI_REL.unknown)} — güncel değil; karşılaştırma o mumun matematiksel analiziyle yapıldı</span>`}`}</td></tr>
 ${VD?`<tr><td>Görsel AI'nin gördüğü</td><td>${VD.imageCandles?VD.imageCandles+" kapanmış mum ("+dateTR(VD.imageFrom)+" – "+dateTR(VD.imageTo+1)+")":"—"}${Number.isFinite(VD.lastClose)?" · son kapanış "+fmtPrice(VD.lastClose):""}${VD.source?" · "+esc(VD.source):""}</td></tr>`:""}
 </table>`;
 const L=c.learning;
@@ -1357,10 +1390,27 @@ ${caiReliability(c)}
 function renderChartAi(){
 if(!caiData)return;
 $("caiRows").innerHTML=caiData.combos.map(caiRow).join("");
-$("caiRows").querySelectorAll("tr[data-key]").forEach(tr=>tr.addEventListener("click",()=>{const [s,tf]=tr.dataset.key.split("-");$("caiSymbol").value=s;$("caiTf").value=tf;caiDetail()}));
-const lo=caiData.live.overall;
-$("caiMeta").textContent=`${caiData.mode==="stored"?"Son sunucu taraması "+dateTR(caiData.lastRun)+(caiData.refreshed?.length?` (${caiData.refreshed.length} grafik yeni kapanan mumla canlı güncellendi)`:""):"Canlı hesaplandı (zamanlanmış tarama yayındaki sürümde 15 dakikada bir çalışır)"} · Yüklendi ${hmTR(caiLoadedAt||Date.now())} · Görsel AI: ${caiData.vision.model}, bugün ${caiData.vision.usedToday}/${caiData.vision.dailyLimit} · Canlı takip: ${lo.closed} kapanan, ${lo.open} açık`;
+$("caiRows").querySelectorAll("tr[data-key]").forEach(tr=>tr.addEventListener("click",()=>{const [s,tf]=tr.dataset.key.split("-");$("caiSymbol").value=s;$("caiTf").value=tf;caiSelectionChanged()}));
+$("caiMeta").textContent=caiPending?`Görsel AI ${caiPending.symbol} ${caiPending.tf} grafiğini okuyor... (önceki sonuç yeni sonuç olarak kullanılmıyor)`:caiMetaText();
 caiDetail();
+}
+function caiMetaText(){
+const lo=caiData.live.overall;
+return `${caiData.mode==="stored"?"Son sunucu taraması "+dateTR(caiData.lastRun)+(caiData.refreshed?.length?` (${caiData.refreshed.length} grafik yeni kapanan mumla canlı güncellendi)`:""):"Canlı hesaplandı (zamanlanmış tarama yayındaki sürümde 15 dakikada bir çalışır)"} · Yüklendi ${hmTR(caiLoadedAt||Date.now())} · Görsel AI: ${caiData.vision.model}, bugün ${caiData.vision.usedToday}/${caiData.vision.dailyLimit} · Canlı takip: ${lo.closed} kapanan, ${lo.open} açık`;
+}
+// Coin or timeframe changed: the detail shows only that coin / timeframe; a message about another selection is
+// cleared, so an earlier AI result is never read as the result of the new selection.
+function caiSelectionChanged(){
+caiDetail();
+if(!caiData)return;
+const key=$("caiSymbol").value+"-"+$("caiTf").value;
+$("caiMeta").textContent=caiPending&&caiPending.key!==key?`Görsel AI ${caiPending.symbol} ${caiPending.tf} için çalışıyor; seçili ${key.replace("-"," ")} için yalnızca kendi sonucu gösterilir.`:caiPending?`Görsel AI ${caiPending.symbol} ${caiPending.tf} grafiğini okuyor... (önceki sonuç yeni sonuç olarak kullanılmıyor)`:caiMetaText();
+}
+// When a 15m candle closes (every 1h close is also a 15m close) the screen is re-evaluated at once, so no loaded
+// result stays on screen as "current", and fresh data is loaded shortly after.
+function caiScheduleCandleTick(){
+const ms=900000,next=Math.floor(Date.now()/ms)*ms+ms;
+setTimeout(()=>{try{renderChartAi()}catch(e){}setTimeout(loadChartAi,20000);caiScheduleCandleTick()},next-Date.now()+1500);
 }
 // Loads the chart analysis with a timeout and one retry. A failure never leaves an old result looking current:
 // the last loaded data stays visible with a warning that names its time, and a retry follows in a minute.
@@ -1408,17 +1458,32 @@ return caiLoading;
 }
 async function runChartVision(){
 const btn=$("caiVisionBtn");
+// Coin and timeframe are fixed when the request starts; the answer must name exactly these.
+const symbol=$("caiSymbol").value,tf=$("caiTf").value,key=symbol+"-"+tf,seq=++caiVisionSeq;
+caiPending={key,seq,symbol,tf};
 btn.disabled=true;
-$("caiMeta").textContent="Görsel AI grafiği okuyor...";
+try{renderChartAi()}catch(e){}
+$("caiMeta").textContent=`Görsel AI ${symbol} ${tf} grafiğini okuyor... (önceki sonuç yeni sonuç olarak kullanılmıyor)`;
+let msg=null;
 try{
-const r=await fetch("/api/chart-ai/vision",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({symbol:$("caiSymbol").value,tf:$("caiTf").value})});
+const r=await fetch("/api/chart-ai/vision",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({symbol,tf})});
 const j=await r.json().catch(()=>({}));
-if(!j.ok)$("caiMeta").textContent=j.error||"Görsel AI kullanılamadı; matematiksel analiz geçerli.";
+if(j.ok&&(j.symbol!==symbol||j.tf!==tf))msg=`Görsel AI yanıtı ${symbol} ${tf} isteğiyle eşleşmedi; sonuç kullanılmadı.`;
+else if(!j.ok)msg=`${symbol} ${tf}: ${j.error||"Görsel AI kullanılamadı; matematiksel analiz geçerli."}`;
+}catch(e){msg=`${symbol} ${tf}: Görsel AI kullanılamadı; matematiksel analiz geçerli.`}
+try{
 if(caiLoading)await caiLoading;
-await loadChartAi();
-if(!j.ok)$("caiMeta").textContent=j.error||"Görsel AI kullanılamadı; matematiksel analiz geçerli.";
-}catch(e){$("caiMeta").textContent="Görsel AI kullanılamadı; matematiksel analiz geçerli."}
-finally{btn.disabled=false}
+// The pending mark stays until the new view (with the new result) is loaded.
+const done=loadChartAi();
+if(caiPending?.seq===seq)caiPending=null;
+await done;
+}catch(e){}
+if(caiPending?.seq===seq)caiPending=null;
+try{renderChartAi()}catch(e){}
+const sel=$("caiSymbol").value+"-"+$("caiTf").value;
+if(sel!==key)msg=(msg?msg+" ":"")+`(Seçim ${sel.replace("-"," ")} olarak değişti; ${symbol} ${tf} sonucu yalnızca kendi satırında gösterilir.)`;
+if(msg)$("caiMeta").textContent=msg;
+btn.disabled=false;
 }
 async function runChartLearn(){
 const btn=$("caiLearnBtn");
@@ -1453,9 +1518,9 @@ $("caiVisionBtn").addEventListener("click",runChartVision);
 
 $("caiLearnBtn").addEventListener("click",runChartLearn);
 
-$("caiSymbol").addEventListener("change",caiDetail);
+$("caiSymbol").addEventListener("change",caiSelectionChanged);
 
-$("caiTf").addEventListener("change",caiDetail);
+$("caiTf").addEventListener("change",caiSelectionChanged);
 
 // Back from the background (iPhone Safari pauses timers): reload at once if the data is older than a minute.
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&Date.now()-caiLoadedAt>60000)setTimeout(loadChartAi,1500)});
@@ -1481,6 +1546,8 @@ loadBitvavo();
 loadFutures();
 
 loadChartAi();
+
+caiScheduleCandleTick();
 
 setInterval(loadPrices,10000);
 
