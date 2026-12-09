@@ -471,7 +471,9 @@ function reliabilityFor(tf: string, math: any, m15: any, m1h: any, vision: any, 
   if (learning?.generatedAt && now - learning.generatedAt > 3 * 3_600_000) stale.push(`öğrenme raporu ${Math.round((now - learning.generatedAt) / 3_600_000)} saat önce oluşturuldu`);
   // Same coin, timeframe and candle (open + close time); without a binding only the open time can be compared.
   const sameCandle = binding ? binding.status === "MATCHED" || binding.status === "STALE" : !!vision?.ok && vision.candleOpenTime === math.openTime;
-  const disagreement = vision?.ok ? (sameCandle ? disagreementReport(math, vision, { volume: math.volumeCheck ?? null, stale }) : vision.disagreement ? { ...vision.disagreement, historical: true } : null) : null;
+  // STALE (same candle, but a newer one has closed): the report is shown as an old-candle report, never as current.
+  const staleBinding = binding?.status === "STALE";
+  const disagreement = vision?.ok ? (sameCandle ? { ...disagreementReport(math, vision, { volume: math.volumeCheck ?? null, stale }), ...(staleBinding ? { historical: true } : {}) } : vision.disagreement ? { ...vision.disagreement, historical: true } : null) : null;
   const warnings: { level: string; text: string }[] = [];
   const W = (level: string, text: string) => warnings.push({ level, text });
   if (lag > 0) W("error", `ESKİ VERİ: matematiksel analiz en son kapanan mumun ${lag} mum gerisinde`);
@@ -563,10 +565,15 @@ export async function chartView(now = Date.now()) {
       const binding = bindVision(math, vision, s, tf, now);
       // A comparison is only meaningful for the same coin, timeframe and candle. Otherwise the result is
       // UYUŞMAZLIK; the comparison made at that time (against the math of its own candle) is kept as `historical`.
+      // Only MATCHED is compared as current. STALE (same candle, but a newer one has closed) is ESKİ VERİ: no
+      // agreement label, no score and no verified formation; the comparison stored when it ran is kept as history.
       const sameCandle = binding.status === "MATCHED" || binding.status === "STALE";
+      const historicalOf = (v: any) => (v.comparison ? { status: v.comparison.status, label: v.comparison.label, score: v.comparison.score ?? null } : null);
       const comparison = vision?.ok
-        ? sameCandle
-          ? { ...compareAnalyses(math, vision, { now }), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime }
+        ? binding.status === "MATCHED"
+          ? { ...compareAnalyses(math, vision, { now, binding }), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime }
+          : binding.status === "STALE"
+          ? { ...compareAnalyses(math, vision, { now, binding }), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime, historical: historicalOf(vision) }
           : {
               status: "CANDLE_MISMATCH",
               label: BINDING_TR.CANDLE,
@@ -602,11 +609,19 @@ export async function chartView(now = Date.now()) {
       // Formations of this chart in three separate groups (closed candles only) and the Vision AI's formations
       // verified against them (same coin, timeframe and candle only).
       const formations = math ? classifyFormations(math, now) : null;
-      const visionFormations = formations && vision?.ok ? verifyVisionPatterns(formations, vision, sameCandle) : null;
       if (reliability && signal.held) reliability.warnings.unshift({ level: "error", text: `İŞLEM SİNYALİ BEKLE: matematik ${signal.mathAction}, ancak ${signal.label} — ${signal.reasons.join("; ")}` });
       // A result whose data does not match Binance (VERİ UYUŞMAZLIĞI) is never presented as current either.
       if (visionStatus && reliability) Object.assign(visionStatus, { dataStatus: reliability.vision.status, dataLabel: reliability.vision.label, current: visionStatus.current && reliability.vision.status === "CURRENT" });
       if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
+      // Same candle, but the Vision AI's data check failed (VERİ UYUŞMAZLIĞI): never presented as UYUMLU either. The
+      // computed values are kept apart under `unverified`.
+      if (comparison && binding.status === "MATCHED" && !visionStatus?.current && ["MATCH", "PARTIAL", "MISMATCH"].includes(comparison.status)) {
+        const { status, label, score, matches } = comparison as any;
+        Object.assign(comparison, { status: "DATA_MISMATCH", label: "VERİ UYUŞMAZLIĞI", score: null, matches: [], patternScore: null, patternStatus: "NOT_CALCULATED", patternZero: false, patternNote: "HESAPLANMADI – görsel AI verisi doğrulanamadı", unverified: { status, label, score, matches } });
+      }
+      // Only a current, data-checked result of this very candle can verify a formation (STALE / UNBOUND / CANDLE /
+      // VERİ UYUŞMAZLIĞI → every Vision AI formation stays ONAYSIZ).
+      const visionFormations = formations && vision?.ok ? verifyVisionPatterns(formations, vision, visionStatus?.current === true) : null;
       combos.push({
         key,
         symbol: s,

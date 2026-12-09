@@ -12,7 +12,7 @@ const BIASES = new Set(["LONG", "SHORT", "BEKLE"]);
 const VISION_VOLUMES = new Set(["HIGH", "NORMAL", "LOW"]);
 const DIRS = { bullish: 1, bearish: -1, neutral: 0 };
 
-export const AGREEMENT_TR = { MATCH: "UYUMLU", PARTIAL: "KISMEN UYUMLU", MISMATCH: "UYUMSUZ", NONE: "ANALİZ YOK", CANDLE_MISMATCH: "UYUŞMAZLIK" };
+export const AGREEMENT_TR = { MATCH: "UYUMLU", PARTIAL: "KISMEN UYUMLU", MISMATCH: "UYUMSUZ", NONE: "ANALİZ YOK", CANDLE_MISMATCH: "UYUŞMAZLIK", STALE: "ESKİ VERİ", DATA_MISMATCH: "VERİ UYUŞMAZLIĞI" };
 
 // Version of the stored Vision AI result. Results written by older deployments (no or lower schema) can still
 // be read and are kept in the history, but they are never bound to the current analysis.
@@ -300,9 +300,30 @@ export function parseVisionResponse(text, range) {
 // (chart-consensus.js): a formation agrees only when the Vision AI saw it and the math engine confirmed it with
 // closed candles. A part with nothing to compare (no formation / no level on either side) is left out and the
 // other weights are rescaled — it never adds a free 100 %.
-export function compareAnalyses(math, vision, { now = Date.now(), bound = true } = {}) {
+// When `binding` (bindVision result) is given, only MATCHED is compared. STALE (both results on an older candle),
+// UNBOUND, CANDLE or NONE return a non-current result: no agreement label, no score, no verified formation.
+export function compareAnalyses(math, vision, { now = Date.now(), bound = true, binding = null } = {}) {
   if (!math) return { status: "NONE", label: AGREEMENT_TR.NONE, score: null, mismatches: ["Matematiksel analiz yok"], matches: [] };
   if (!vision || !vision.ok) return { status: "NONE", label: AGREEMENT_TR.NONE, score: null, mismatches: [], matches: [] };
+  if (binding && binding.status !== "MATCHED") {
+    const st = binding.status === "STALE" ? "STALE" : binding.status === "NONE" ? "NONE" : "CANDLE_MISMATCH";
+    const formations = classifyFormations(math, now);
+    const vf = verifyVisionPatterns(formations, vision, false);
+    const pa = patternAgreement(formations, vf, false);
+    return {
+      status: st,
+      label: AGREEMENT_TR[st],
+      score: null,
+      matches: [],
+      mismatches: binding.reasons?.length ? [...binding.reasons] : ["görsel AI sonucu güncel matematiksel analizle eşleşmiyor"],
+      patternScore: null,
+      patternStatus: pa.status,
+      patternZero: false,
+      patternNote: pa.label,
+      formations: { math: formations.counts, vision: vf.counts },
+      current: false,
+    };
+  }
   const mismatches = [];
   const matches = [];
   const action = math.decision?.action ?? "BEKLE";

@@ -1262,7 +1262,7 @@ return caiFormGroup("Onaylı formasyonlar",F.confirmed||[],"CONFIRMED")+caiFormG
 function caiVisionPatterns(c){
 const v=c.vision,VF=c.visionFormations;
 if(!v?.ok||!v.patterns.length)return "—";
-if(!VF)return v.patterns.map(p=>`<span class="pill pending">${esc(p.label)} · doğrulanmadı</span>`).join("");
+if(!VF||caiVisionState(c)!=="CURRENT")return v.patterns.map(p=>`<span class="pill pending">${esc(p.label)} · doğrulanmadı</span>`).join("");
 const all=[...(VF.confirmed||[]),...(VF.unconfirmed||[]),...(VF.rejected||[])];
 return all.map(p=>`<span class="pill ${p.class==="CONFIRMED"?(p.dir>0?"bull":p.dir<0?"bear":""):"pending"}" title="${esc(p.reason||"")}">${esc(p.label)} · ${esc(CAI_FCLS[p.class]||p.class)}</span>`).join("");
 }
@@ -1401,6 +1401,19 @@ const dHtml=D?`<div class="cai-wide"><div class="note"><b>Karar uyuşmazlığı 
 </table></div>`:`<div class="cai-wide"><div class="note"><b>Karar uyuşmazlığı nedeni</b> · görsel AI sonucu olmadığı için rapor yok. Karar matematiksel motordan gelir.</div></div>`;
 return `<div class="card cai-wide"><h3>Güvenilirlik raporu <small>· yalnızca analiz; kararı değiştirmez</small></h3><div class="cai-rel">${mathHtml}${visHtml}${candleHtml}${volHtml}${mtfHtml}${learnHtml}${wHtml}${dHtml}</div></div>`;
 }
+// Math / Vision AI comparison box. Only a current result (same coin, timeframe, newest closed candle, data checks
+// passed — also re-checked with the browser clock) shows an agreement label, a score and matching points. An old
+// (ESKİ VERİ), other-candle (UYUŞMAZLIK) or data-mismatch result is never presented as UYUMLU or as verified.
+function caiCmpHtml(c,cmp,vCur,vData){
+const live=vCur&&["MATCH","PARTIAL","MISMATCH"].includes(cmp.status);
+const label=live?cmp.label:cmp.status==="CANDLE_MISMATCH"?"UYUŞMAZLIK":vData||cmp.status==="DATA_MISMATCH"?"VERİ UYUŞMAZLIĞI":"ESKİ VERİ — güncel değil";
+const cls=live?(cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"):"red";
+const title=cmp.status==="CANDLE_MISMATCH"?"Matematik / görsel AI eşleştirmesi":live?"Karşılaştırma":vData||cmp.status==="DATA_MISMATCH"?"Karşılaştırma (veri uyuşmazlığı; karar için kullanılmaz)":"Tarihsel karşılaştırma (eski mum; doğrulanmış uyum değildir)";
+const pat=live&&cmp.patternNote?`<br><small>Formasyon uyumu (yalnızca doğrulanmış formasyonlar): ${cmp.patternStatus==="NOT_CALCULATED"||cmp.patternScore===null||cmp.patternScore===undefined?"":cmp.patternZero?'<span class="red">%0 (gerçek uyumsuzluk)</span> · ':"%"+cmp.patternScore+" · "}${esc(cmp.patternNote)}</small>`:'<br><small>Formasyon uyumu: HESAPLANMADI – görsel AI sonucu güncel mumla doğrulanmadı</small>';
+const items=(live?(cmp.matches||[]).map(x=>`<li class="green">${esc(x)}</li>`).join(""):"")+(cmp.mismatches||[]).map(x=>`<li class="warn">${esc(x)}</li>`).join("");
+const hist=cmp.historical?`<small class="muted">O mumun kendi matematiksel analiziyle yapılan tarihsel karşılaştırma: ${cmp.historical.score!==null&&cmp.historical.score!==undefined?"o anki skor "+cmp.historical.score+"/100":"skor yok"} (doğrulanmış uyum değildir) — güncel karar için kullanılmaz</small>`:"";
+return `<div class="note"><b>${title}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cls}">${esc(label)}</span></b>${live&&cmp.score!==null&&cmp.score!==undefined?` (uyum ${cmp.score}/100)`:""}${pat}<ul class="reasons">${items}</ul>${hist}</div>`;
+}
 function caiDetail(){
 const box=$("caiDetail");
 if(!caiData){box.innerHTML="";return}
@@ -1412,7 +1425,7 @@ const lv=d.levels;
 const img=`/api/chart-ai/image?symbol=${encodeURIComponent(c.symbol)}&tf=${encodeURIComponent(c.tf)}&end=${m.openTime}`;
 const v=c.vision,cmp=c.comparison,vSt=caiVisionState(c),vCur=vSt==="CURRENT",vData=vSt==="DATA",rel=c.visionStatus?.relation||"unknown";
 const VH=c.visionHistory||{total:0,recent:[]};
-const historyHtml=VH.total?`<div class="note"><b>Görsel AI geçmişi</b> · ${VH.total} kayıt (tarihsel, silinmez; karar üretmez)</div><div class="scroll"><table class="compact"><thead><tr><th>Mum</th><th>Görsel karar</th><th>Uyum (o mumla)</th><th>Çalıştırma</th></tr></thead><tbody>${VH.recent.map(h=>`<tr class="muted"><td>${Number.isFinite(h.candleOpenTime)?caiCandleSpan(h.candleOpenTime,c.tf,h.candleCloseTime):"—"}</td><td>${esc(h.bias||"—")} <small>${esc(TREND_TR[h.trend]||h.trend||"")}</small></td><td>${esc(h.agreementLabel||"—")}${h.score!==null&&h.score!==undefined?` <small>(${h.score})</small>`:""}${h.dataStatus?` <small>· ${esc(h.dataStatus)}</small>`:""}</td><td>${dateTR(h.at)}</td></tr>`).join("")}</tbody></table></div>`:"";
+const historyHtml=VH.total?`<div class="note"><b>Görsel AI geçmişi</b> · ${VH.total} kayıt (tarihsel, silinmez; karar üretmez)</div><div class="scroll"><table class="compact"><thead><tr><th>Mum</th><th>Görsel karar</th><th>Uyum (o mumla)</th><th>Çalıştırma</th></tr></thead><tbody>${VH.recent.map(h=>`<tr class="muted"><td>${Number.isFinite(h.candleOpenTime)?caiCandleSpan(h.candleOpenTime,c.tf,h.candleCloseTime):"—"}</td><td>${esc(h.bias||"—")} <small>${esc(TREND_TR[h.trend]||h.trend||"")}</small></td><td><span class="muted">tarihsel kayıt</span>${h.score!==null&&h.score!==undefined?` <small>(o anki skor ${h.score}/100)</small>`:""}${h.dataStatus?` <small>· ${esc(h.dataStatus)}</small>`:""}</td><td>${dateTR(h.at)}</td></tr>`).join("")}</tbody></table></div>`:"";
 const bCls=vCur?actCls(v?.bias):"muted";
 const B=c.binding||null;
 const pendHtml=caiIsPending(c)?`<div class="note warn"><b>ANALİZ SÜRÜYOR</b> · ${esc(c.symbol)} ${esc(c.tf)} için yeni görsel AI analizi tamamlanmadı; aşağıdaki önceki sonuç yeni sonuç olarak kullanılmıyor.</div>`:"";
@@ -1430,7 +1443,7 @@ ${bindHtml}
 <tr><td>SHORT bölgesi</td><td>${v.shortZone?fmtPrice(v.shortZone.from)+" – "+fmtPrice(v.shortZone.to):"—"}</td></tr>
 </table>
 <div class="note">${esc(v.summary||"")}</div>
-${cmp?`<div class="note"><b>${cmp.status==="CANDLE_MISMATCH"?"Matematik / görsel AI eşleştirmesi":vCur?"Karşılaştırma":vData?"Karşılaştırma (veri uyuşmazlığı; karar için kullanılmaz)":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b>${cmp.score!==null&&cmp.score!==undefined?` (uyum ${cmp.score}/100)`:""}${cmp.patternNote?`<br><small>Formasyon uyumu (yalnızca doğrulanmış formasyonlar): ${cmp.patternStatus==="NOT_CALCULATED"||cmp.patternScore===null||cmp.patternScore===undefined?"":cmp.patternZero?'<span class="red">%0 (gerçek uyumsuzluk)</span> · ':"%"+cmp.patternScore+" · "}${esc(cmp.patternNote)}</small>`:""}<ul class="reasons">${(cmp.matches||[]).map(x=>`<li class="green">${esc(x)}</li>`).join("")}${(cmp.mismatches||[]).map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul>${cmp.historical?`<small class="muted">O mumun kendi matematiksel analiziyle yapılan tarihsel karşılaştırma: ${esc(cmp.historical.label||"—")}${cmp.historical.score!==null&&cmp.historical.score!==undefined?" ("+cmp.historical.score+"/100)":""} — güncel karar için kullanılmaz</small>`:""}</div>`:""}`
+${cmp?caiCmpHtml(c,cmp,vCur,vData):""}`
 :`${pendHtml}<div class="note"><b>ANALİZ YOK</b> · ${esc(c.symbol)} ${esc(c.tf)} için görsel AI analizi yapılmadı.${v?.error?" Son deneme: "+esc(v.error):" \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."} Matematiksel analizin mumu: ${caiCandleTimes(m.openTime,c.tf,m.closeTime)}</div>`;
 const D=m.data||{},VD=v?.ok?(v.data||{}):null,lag=caiLag(c);
 const visionCandle=v?.ok&&Number.isFinite(v.candleOpenTime)?v.candleOpenTime:null;

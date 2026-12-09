@@ -100,7 +100,8 @@ export function verifyVisionPatterns(formations, vision, bound = true) {
     else if (mu.has(p.type)) put("UNCONFIRMED", "matematiksel motor gördü, henüz kapanmış mumla onaylanmadı");
     else put("UNCONFIRMED", p.confirmed === true ? "yalnızca görsel AI gördü; 'onaylı' demesi kapanmış mum verisiyle doğrulanmadı" : "yalnızca görsel AI gördü; doğrulanmadı");
   }
-  return { ...res, counts: { confirmed: res.confirmed.length, unconfirmed: res.unconfirmed.length, rejected: res.rejected.length } };
+  // `bound` travels with the result: an unbound check can never be read as a verified (or real 0 %) agreement.
+  return { ...res, bound: !!bound, counts: { confirmed: res.confirmed.length, unconfirmed: res.unconfirmed.length, rejected: res.rejected.length } };
 }
 
 // Formation agreement from verified data only. Two outcomes are kept strictly apart:
@@ -110,15 +111,15 @@ export function verifyVisionPatterns(formations, vision, bound = true) {
 //                           / (math-confirmed directional formations ∪ every formation the Vision AI claimed)
 //                   A score of 0 here is a real 0 %: verified formations exist and the Vision AI did not match them.
 export const NOT_CALCULATED_TR = "HESAPLANMADI – Doğrulanmış formasyon yok";
-export function patternAgreement(formations, visionCheck, bound = true) {
+export function patternAgreement(formations, visionCheck, bound = visionCheck?.bound !== false) {
   const mathTypes = new Set((formations?.confirmed ?? []).filter((p) => p.dir).map((p) => p.type));
   const claimed = [...(visionCheck?.confirmed ?? []), ...(visionCheck?.unconfirmed ?? []), ...(visionCheck?.rejected ?? [])].map((p) => p.type);
   const verified = (visionCheck?.confirmed ?? []).map((p) => p.type);
   const unverified = (visionCheck?.unconfirmed ?? []).map((p) => p.type);
   const rejected = (visionCheck?.rejected ?? []).map((p) => p.type);
   const onlyMath = [...mathTypes].filter((t) => !claimed.includes(t));
-  if (!bound || !mathTypes.size) {
-    const reason = !bound ? "görsel AI sonucu bu mumun matematiksel analiziyle eşleşmiyor" : "kapanmış mumlarla onaylanmış formasyon yok";
+  if (!bound || visionCheck?.bound === false || !mathTypes.size) {
+    const reason = !bound || visionCheck?.bound === false ? "görsel AI sonucu bu mumun güncel matematiksel analiziyle eşleşmiyor (eski veya farklı mum)" : "kapanmış mumlarla onaylanmış formasyon yok";
     return { status: "NOT_CALCULATED", score: null, zero: false, verified: [], onlyMath, unverified, rejected, label: NOT_CALCULATED_TR, reason };
   }
   const union = new Set([...mathTypes, ...claimed]);
