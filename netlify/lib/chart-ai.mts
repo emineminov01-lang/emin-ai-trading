@@ -19,6 +19,7 @@ import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../
 import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
 import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses, signalGate } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
+import { classifyFormations, verifyVisionPatterns } from "../../public/js/chart-consensus.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
 import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision } from "./chart-vision.mts";
@@ -212,7 +213,7 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   }
   if (res.ok) {
     // Compared with the math analysis of the very same candle.
-    res.comparison = { ...compareAnalyses(summarizeChart(analysis), res), candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
+    res.comparison = { ...compareAnalyses(summarizeChart(analysis), res, { now }), candleOpenTime: analysis.openTime, candleCloseTime: analysis.closeTime };
     // Data check and detailed disagreement report at run time (kept with the result and in its history).
     const m = { ...summarizeChart(analysis), candle: analysis.candle };
     res.dataCheck = visionDataCheck(m, res, tf, now);
@@ -293,8 +294,8 @@ export async function runChartAi(now = Date.now(), opts: { autoVision?: boolean 
       try {
         const math = doc.latest[comboKey(rec.symbol, rec.tf)];
         const binding = bindVision(math, v.ok ? v : null, rec.symbol, rec.tf, now);
-        const g = signalGate(math, binding, rec.symbol, rec.tf, { dataStatus: v.ok ? v.dataCheck?.status ?? null : null, now });
-        rec.gate = { action: g.action, status: g.status, label: g.label, held: g.held };
+        const g = signalGate(math, binding, rec.symbol, rec.tf, { dataStatus: v.ok ? v.dataCheck?.status ?? null : null, now, vision: v.ok ? v : null });
+        rec.gate = { action: g.action, status: g.status, label: g.label, held: g.held, visionAction: g.visionAction };
       } catch {
         // never blocks the decision record
       }
@@ -565,7 +566,7 @@ export async function chartView(now = Date.now()) {
       const sameCandle = binding.status === "MATCHED" || binding.status === "STALE";
       const comparison = vision?.ok
         ? sameCandle
-          ? { ...compareAnalyses(math, vision), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime }
+          ? { ...compareAnalyses(math, vision, { now }), sameCandle: true, candleOpenTime: math.openTime, candleCloseTime: math.closeTime }
           : {
               status: "CANDLE_MISMATCH",
               label: BINDING_TR.CANDLE,
@@ -594,8 +595,14 @@ export async function chartView(now = Date.now()) {
         : null;
       const learnSum = learningSummary(learning?.combos?.[key]);
       const reliability = reliabilityFor(tf, math, latest[comboKey(s, "15m")] ?? null, latest[comboKey(s, "1h")] ?? null, vision, learnSum, now, binding, s);
-      // Trade signal of this chart only: UYUŞMAZLIK / VERİ UYUŞMAZLIĞI / ESKİ VERİ → BEKLE (math decision unchanged).
-      const signal = signalGate(math, binding, s, tf, { dataStatus: reliability?.vision?.status ?? null, now });
+      // Trade signal of this chart only: LONG / SHORT only when both engines agree on this very closed candle;
+      // UYUŞMAZLIK / VERİ UYUŞMAZLIĞI / ESKİ VERİ / EKSİK VERİ / risk-ödül < 1.5 / motorlar uyuşmuyor → BEKLE.
+      // The math decision and the tracked records stay unchanged.
+      const signal = signalGate(math, binding, s, tf, { dataStatus: reliability?.vision?.status ?? null, now, vision });
+      // Formations of this chart in three separate groups (closed candles only) and the Vision AI's formations
+      // verified against them (same coin, timeframe and candle only).
+      const formations = math ? classifyFormations(math, now) : null;
+      const visionFormations = formations && vision?.ok ? verifyVisionPatterns(formations, vision, sameCandle) : null;
       if (reliability && signal.held) reliability.warnings.unshift({ level: "error", text: `İŞLEM SİNYALİ BEKLE: matematik ${signal.mathAction}, ancak ${signal.label} — ${signal.reasons.join("; ")}` });
       // A result whose data does not match Binance (VERİ UYUŞMAZLIĞI) is never presented as current either.
       if (visionStatus && reliability) Object.assign(visionStatus, { dataStatus: reliability.vision.status, dataLabel: reliability.vision.label, current: visionStatus.current && reliability.vision.status === "CURRENT" });
@@ -610,6 +617,8 @@ export async function chartView(now = Date.now()) {
         visionStatus,
         binding,
         signal,
+        formations,
+        visionFormations,
         // Historical Vision AI results (newest first, compact); kept forever in Blobs, shown as history only.
         visionHistory: {
           total: vHist.length,

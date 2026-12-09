@@ -13,8 +13,9 @@
 //                        stale data)
 //
 // The math engine (chart-patterns.js decide) stays the only decision maker. The higher-timeframe check only
-// lowers a separate, clearly labelled "adjusted" estimate score; the decision itself is never changed here,
-// and the Vision AI never changes it either.
+// lowers a separate, clearly labelled "adjusted" estimate score; the decision itself is never changed here.
+// The Vision AI never produces a LONG / SHORT; when it disagrees on the same candle, the trade signal shown
+// (chart-vision.js signalGate) is BEKLE while the math decision and its tracked record stay unchanged.
 import { TIMEFRAMES, fmtPrice } from "./engine.js";
 import { DECISION_RULES, PATTERN_LABEL, REVERSAL_TYPES, SCORE_NOTE, STATUS_TR, TREND_TR, VOLUME_TR } from "./chart-patterns.js";
 
@@ -445,7 +446,7 @@ export function disagreementReport(math, vision, extra = {}) {
   return {
     differs: !!differs,
     finalDecision: action,
-    rule: "Karar matematiksel motordan gelir; görsel AI kararı hiçbir zaman değiştirmez, yalnızca karşılaştırılır.",
+    rule: "Karar matematiksel motordan gelir; görsel AI kararı hiçbir zaman değiştirmez ve kendi başına LONG/SHORT üretmez. İki motor aynı mumda anlaşmazsa işlem sinyali BEKLE olur.",
     decision: { math: action, candidate: dec.candidate ?? null, vision: bias, why },
     trend: { math: mt, mathScore: math.trend?.score ?? null, vision: vision.trend, why: tWhy },
     patterns: { common, onlyMath, onlyVision, statusDiff },

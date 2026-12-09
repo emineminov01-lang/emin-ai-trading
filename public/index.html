@@ -1171,20 +1171,55 @@ if(!(v.schema>=2)||!Number.isFinite(v.candleCloseTime))return "mum kapanış zam
 if(m&&(v.candleOpenTime!==m.openTime||v.candleCloseTime!==m.closeTime))return `farklı mum: görsel AI ${hmTR(v.candleCloseTime+1)}, matematik ${hmTR(m.closeTime+1)} kapanışlı`;
 return "eşleştirilemedi";
 }
-// Trade signal of one coin / timeframe (server: signalGate). The math engine decides; UYUŞMAZLIK (coin,
-// timeframe or candle close time differ), VERİ UYUŞMAZLIĞI or ESKİ VERİ turn its LONG / SHORT into BEKLE.
+// Trade signal of one coin / timeframe (server: signalGate). A LONG / SHORT is shown only when the math engine and
+// the Vision AI analysed the same coin, timeframe and newest closed candle, the Vision AI read the same data as
+// Binance, both engines agree and risk / reward is at least 1.5. UYUŞMAZLIK, VERİ UYUŞMAZLIĞI, ESKİ VERİ, EKSİK VERİ,
+// RİSK/ÖDÜL YETERSİZ, GÖRSEL AI DOĞRULAMASI YOK or MOTORLAR UYUŞMUYOR turn the math LONG / SHORT into BEKLE.
 // Re-checked here with the browser clock, because loaded data can stay on screen after a candle closes.
+const CAI_MIN_RR=1.5;
 function caiSignal(c){
-const m=c.math,g=c.signal||null,a=m?.decision?.action||null;
-const hold=(status,label,reasons)=>({action:"BEKLE",mathAction:a,held:!!a&&a!=="BEKLE",status,label,reasons});
+const m=c.math,g=c.signal||null,a=m?.decision?.action||null,trade=a==="LONG"||a==="SHORT";
+const hold=(status,label,reasons)=>({action:"BEKLE",mathAction:a,held:trade,status,label,reasons});
 if(!m||!a)return hold("NO_DATA","VERİ YOK",[`${c.symbol} ${c.tf} için matematiksel analiz yok`]);
 if((m.symbol&&m.symbol!==c.symbol)||(m.tf&&m.tf!==c.tf))return hold("MISMATCH","UYUŞMAZLIK",[`matematiksel analiz ${m.symbol||"?"} ${m.tf||"?"} grafiğine ait, seçili ${c.symbol} ${c.tf}`]);
-if(g&&g.action==="BEKLE"&&g.status!=="MATCHED"&&g.status!=="NONE")return {...g,mathAction:a,held:a!=="BEKLE"};
+if(g&&g.action==="BEKLE"&&g.status!=="MATCHED"&&g.status!=="NONE")return {...g,mathAction:a,held:trade};
 const lag=caiLag(c);
 if(lag>0)return hold("STALE","ESKİ VERİ",[`matematiksel analiz en son kapanan ${c.tf} mumunun ${lag} mum gerisinde`]);
+const rr=m.decision.scores?.riskReward;
+if(trade&&!(Number.isFinite(rr)&&rr>=CAI_MIN_RR))return hold("RR","RİSK/ÖDÜL YETERSİZ",[`risk/ödül ${Number.isFinite(rr)?rr:"—"} < ${CAI_MIN_RR}`]);
 if(c.vision?.ok&&!caiBound(c))return hold("MISMATCH","UYUŞMAZLIK",[caiBindWhy(c)]);
-if(c.vision?.ok&&c.visionStatus?.dataStatus==="MISMATCH")return hold("DATA","VERİ UYUŞMAZLIĞI",["görsel AI'nin okuduğu veri Binance verisiyle uyuşmuyor"]);
-return {action:a,mathAction:a,held:false,status:c.vision?.ok?"MATCHED":"NONE",label:c.vision?.ok?"EŞLEŞTİ":"ANALİZ YOK",reasons:[]};
+if(!c.vision?.ok||caiIsPending(c))return hold("UNVERIFIED","GÖRSEL AI DOĞRULAMASI YOK",[`${c.symbol} ${c.tf} en son kapanan mum için görsel AI analizi yok; iki motor karşılaştırılmadan işlem sinyali verilmez`]);
+if(c.visionStatus?.dataStatus!=="CURRENT")return hold("DATA","VERİ UYUŞMAZLIĞI",[c.visionStatus?.dataStatus==="MISMATCH"?"görsel AI'nin okuduğu veri Binance verisiyle uyuşmuyor":"görsel AI veri kontrolü yok"]);
+const v=c.vision,mt=m.trend?.direction,why=[];
+if(v.bias!==a)why.push(`karar farklı: matematik ${a}, görsel AI ${v.bias}`);
+if((mt==="UP"&&v.trend==="DOWN")||(mt==="DOWN"&&v.trend==="UP"))why.push(`trend ZIT: matematik ${mt}, görsel AI ${v.trend}`);
+if(why.length)return hold("DISAGREE","MOTORLAR UYUŞMUYOR",why);
+return {action:a,mathAction:a,held:false,status:"MATCHED",label:"EŞLEŞTİ",reasons:[]};
+}
+// Formations in three separate groups (server: classifyFormations; closed candles only). Older server views
+// without the groups fall back to the engine status.
+const CAI_FCLS={CONFIRMED:"ONAYLI",UNCONFIRMED:"ONAYSIZ",REJECTED:"REDDEDİLDİ"};
+function caiFormations(c){
+const F=c.formations;
+if(F&&F.confirmed)return F;
+const ps=(c.math?.patterns||[]).filter(p=>!String(p.type).startsWith("VOLUME_"));
+const it=(p,cls)=>({...p,class:cls,classLabel:CAI_FCLS[cls],reason:p.detail||""});
+return {confirmed:ps.filter(p=>p.status==="CONFIRMED").map(p=>it(p,"CONFIRMED")),unconfirmed:ps.filter(p=>p.status==="PENDING").map(p=>it(p,"UNCONFIRMED")),rejected:ps.filter(p=>p.status==="FAILED").map(p=>it(p,"REJECTED"))};
+}
+function caiFormGroup(title,list,cls){
+return `<div class="note"><b>${title}</b> <small>(${list.length})</small></div><div>${list.length?list.map(p=>`<span class="pill ${cls==="CONFIRMED"?(p.dir>0?"bull":p.dir<0?"bear":""):"pending"}" title="${esc(p.reason||"")}">${esc(p.label||PATTERN_LABEL[p.type]||p.type)} · ${esc(CAI_FCLS[cls])}</span>`).join(""):'<span class="muted">yok</span>'}</div>`;
+}
+function caiFormationsHtml(c){
+const F=caiFormations(c);
+return caiFormGroup("Onaylı formasyonlar",F.confirmed||[],"CONFIRMED")+caiFormGroup("Onaysız formasyonlar (sinyale dahil değil)",F.unconfirmed||[],"UNCONFIRMED")+caiFormGroup("Reddedilen formasyonlar",F.rejected||[],"REJECTED")+'<div class="note muted">Formasyonlar yalnızca kapanmış mumlarla doğrulanır. Aynı mum veya aynı seviyeden gelen formasyonlar güven skorunda tek kanıt olarak sayılır.</div>';
+}
+// Vision AI formations with their verification against the math engine (same candle only).
+function caiVisionPatterns(c){
+const v=c.vision,VF=c.visionFormations;
+if(!v?.ok||!v.patterns.length)return "—";
+if(!VF)return v.patterns.map(p=>`<span class="pill pending">${esc(p.label)} · doğrulanmadı</span>`).join("");
+const all=[...(VF.confirmed||[]),...(VF.unconfirmed||[]),...(VF.rejected||[])];
+return all.map(p=>`<span class="pill ${p.class==="CONFIRMED"?(p.dir>0?"bull":p.dir<0?"bear":""):"pending"}" title="${esc(p.reason||"")}">${esc(p.label)} · ${esc(CAI_FCLS[p.class]||p.class)}</span>`).join("");
 }
 const CAI_REL={same:"aynı mum",older:"farklı (eski) mum",newer:"farklı (daha yeni) mum",unknown:"mum karşılaştırılamadı"};
 function caiCandleSpan(open,tf,close){
@@ -1194,10 +1229,6 @@ return `${dateTR(open)} – ${hmTR(end)}`;
 const pctTxt=x=>x===null||x===undefined||!Number.isFinite(x)?"—":"%"+Math.round(x*100);
 const actCls=a=>a==="LONG"?"green":a==="SHORT"?"red":"";
 const trendCls=d=>d==="UP"?"green":d==="DOWN"?"red":"";
-function patPill(p){
-const cls=p.status!=="CONFIRMED"?"pending":p.dir>0?"bull":p.dir<0?"bear":"";
-return `<span class="pill ${cls}" title="${esc(p.detail||"")}">${esc(p.label||PATTERN_LABEL[p.type]||p.type)} · ${esc(CAI_STATUS[p.status]||p.status)}</span>`;
-}
 function caiSuccess(c){
 const t=c.learning?.test;const l=c.live;
 const tn=c.learning?.testNet;
@@ -1346,13 +1377,13 @@ ${bindHtml}
 <table class="compact">
 <tr><td>Görsel karar</td><td><b class="${bCls}">${esc(v.bias)}</b>${vCur?"":vData?" <small>(veri doğrulanamadı)</small>":" <small>(tarihsel)</small>"} <small>(modelin kendi tahmini güveni ${v.confidence??"—"}/100)</small></td></tr>
 <tr><td>Görsel trend</td><td class="${trendCls(v.trend)}">${TREND_TR[v.trend]||esc(v.trend)}</td></tr>
-<tr><td>Görülen formasyon</td><td>${v.patterns.length?v.patterns.map(p=>`<span class="pill ${!p.confirmed?"pending":p.dir>0?"bull":p.dir<0?"bear":""}">${esc(p.label)}${p.confirmed?"":" · doğrulanmamış"}</span>`).join(""):"—"}</td></tr>
+<tr><td>Görülen formasyon <small>(kapanmış mumlarla doğrulama)</small></td><td>${caiVisionPatterns(c)}</td></tr>
 <tr><td>Destek / direnç</td><td><span class="green">${v.support.map(fmtPrice).join(" · ")||"—"}</span> / <span class="red">${v.resistance.map(fmtPrice).join(" · ")||"—"}</span></td></tr>
 <tr><td>LONG bölgesi</td><td>${v.longZone?fmtPrice(v.longZone.from)+" – "+fmtPrice(v.longZone.to):"—"}</td></tr>
 <tr><td>SHORT bölgesi</td><td>${v.shortZone?fmtPrice(v.shortZone.from)+" – "+fmtPrice(v.shortZone.to):"—"}</td></tr>
 </table>
 <div class="note">${esc(v.summary||"")}</div>
-${cmp?`<div class="note"><b>${cmp.status==="CANDLE_MISMATCH"?"Matematik / görsel AI eşleştirmesi":vCur?"Karşılaştırma":vData?"Karşılaştırma (veri uyuşmazlığı; karar için kullanılmaz)":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b>${cmp.score!==null&&cmp.score!==undefined?` (uyum ${cmp.score}/100)`:""}<ul class="reasons">${(cmp.matches||[]).map(x=>`<li class="green">${esc(x)}</li>`).join("")}${(cmp.mismatches||[]).map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul>${cmp.historical?`<small class="muted">O mumun kendi matematiksel analiziyle yapılan tarihsel karşılaştırma: ${esc(cmp.historical.label||"—")}${cmp.historical.score!==null&&cmp.historical.score!==undefined?" ("+cmp.historical.score+"/100)":""} — güncel karar için kullanılmaz</small>`:""}</div>`:""}`
+${cmp?`<div class="note"><b>${cmp.status==="CANDLE_MISMATCH"?"Matematik / görsel AI eşleştirmesi":vCur?"Karşılaştırma":vData?"Karşılaştırma (veri uyuşmazlığı; karar için kullanılmaz)":"Tarihsel karşılaştırma"}${Number.isFinite(cmp.candleOpenTime)?` (${hmTR(cmp.candleOpenTime+TIMEFRAMES[c.tf])} kapanışlı mum)`:""}: <span class="${cmp.status==="MATCH"?"green":cmp.status==="PARTIAL"?"warn":"red"}">${esc(cmp.label)}</span></b>${cmp.score!==null&&cmp.score!==undefined?` (uyum ${cmp.score}/100)`:""}${cmp.patternNote?`<br><small>Formasyon uyumu (yalnızca doğrulanmış formasyonlar): ${cmp.patternScore!==null&&cmp.patternScore!==undefined?cmp.patternScore+"/100 · ":""}${esc(cmp.patternNote)}</small>`:""}<ul class="reasons">${(cmp.matches||[]).map(x=>`<li class="green">${esc(x)}</li>`).join("")}${(cmp.mismatches||[]).map(x=>`<li class="warn">${esc(x)}</li>`).join("")}</ul>${cmp.historical?`<small class="muted">O mumun kendi matematiksel analiziyle yapılan tarihsel karşılaştırma: ${esc(cmp.historical.label||"—")}${cmp.historical.score!==null&&cmp.historical.score!==undefined?" ("+cmp.historical.score+"/100)":""} — güncel karar için kullanılmaz</small>`:""}</div>`:""}`
 :`${pendHtml}<div class="note"><b>ANALİZ YOK</b> · ${esc(c.symbol)} ${esc(c.tf)} için görsel AI analizi yapılmadı.${v?.error?" Son deneme: "+esc(v.error):" \"GÖRSEL AI ANALİZİ\" ile çalıştırın (yeni LONG/SHORT kararlarında otomatik çalışır)."} Matematiksel analizin mumu: ${caiCandleTimes(m.openTime,c.tf,m.closeTime)}</div>`;
 const D=m.data||{},VD=v?.ok?(v.data||{}):null,lag=caiLag(c);
 const visionCandle=v?.ok&&Number.isFinite(v.candleOpenTime)?v.candleOpenTime:null;
@@ -1392,7 +1423,7 @@ box.innerHTML=`<div class="cai-grid">
 <img class="cai-img" src="${img}" alt="${esc(c.symbol)} ${esc(c.tf)} mum grafiği (görsel AI'nin okuduğu görüntü)" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'note',textContent:'Grafik görüntüsü alınamadı.'}))">
 <div class="note">Görsel AI'nin okuduğu görüntü: son 120 kapanmış mum, EMA 20 (sarı) / 50 (mavi) / 200 (mor), hacim. Matematiksel seviyeler bilinçli olarak çizilmez.</div>
 ${(()=>{const g=caiSignal(c);return g.held?`<div class="signal">BEKLE <small>· ${esc(g.label)}</small></div>
-<div class="note red"><b>İşlem sinyali BEKLE</b> · matematik ${esc(g.mathAction)} dedi, ancak ${esc(g.reasons.join("; "))}. Coin, zaman dilimi ve mum kapanış zamanı eşleşmeden sinyal verilmez. Otomatik işlem kapalı; emir gönderilmez.</div>`:`<div class="signal ${actCls(d.action)}">${d.action}${d.action==="BEKLE"?` <small>· aday ${d.candidate}</small>`:""}</div>`})()}
+<div class="note red"><b>İşlem sinyali BEKLE</b> · matematik ${esc(g.mathAction)} dedi, ancak ${esc(g.reasons.join("; "))}. İki motor aynı coin, zaman dilimi ve kapanmış mumda aynı kararı vermeden, risk/ödül en az 1.5 olmadan ve veri güncel ve eksiksiz olmadan sinyal verilmez. Otomatik işlem kapalı; emir gönderilmez.</div>`:`<div class="signal ${actCls(d.action)}">${d.action}${d.action==="BEKLE"?` <small>· aday ${d.candidate}</small>`:""}</div>`})()}
 ${caiRelStrip(c)}
 <div class="cai-scores">
 ${statBox("Güven (tahmini)",s.confidence+"/100")}
@@ -1407,7 +1438,7 @@ ${lv?`<table class="compact"><tr><td>Giriş (simülasyon)</td><td class="num">${
 <ul class="reasons">${d.reasons.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
 ${d.blockers.length?`<div class="note"><b>Neden BEKLE</b></div><ul class="reasons">${d.blockers.map(r=>`<li class="warn">${esc(r)}</li>`).join("")}</ul>`:""}
 <div class="note"><b>Formasyonlar</b></div>
-<div>${m.patterns.length?m.patterns.map(patPill).join(""):'<span class="muted">Formasyon yok</span>'}</div>
+${caiFormationsHtml(c)}
 </div>
 <div class="card">
 <table class="compact">
