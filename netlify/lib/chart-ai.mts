@@ -17,7 +17,7 @@
 import { SYMBOLS, TIMEFRAMES, evaluateRecord, performanceStats } from "../../public/js/engine.js";
 import { analyzeAt, buildContext, summarizeChart, validateCandles } from "../../public/js/chart-patterns.js";
 import { compareEngines, htfSeries, learnCombo, maxDrawdown, recordDecision } from "../../public/js/chart-learning.js";
-import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses, signalGate } from "../../public/js/chart-vision.js";
+import { AGREEMENT_TR, BINDING_TR, VISION_SCHEMA, bindVision, candleTimes, compareAnalyses, signalGate } from "../../public/js/chart-vision.js";
 import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volumeReport } from "../../public/js/chart-reliability.js";
 import { classifyFormations, formationScore, verifyVisionPatterns } from "../../public/js/chart-consensus.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
@@ -135,6 +135,15 @@ export async function readLatestVision(symbol: string, tf: string, strong = fals
 const sameVisionCandle = (r: any, symbol: string, tf: string, analysis: any) =>
   !!r?.ok && r.schema >= VISION_SCHEMA && r.symbol === symbol && r.tf === tf && r.candleOpenTime === analysis.openTime && r.candleCloseTime === analysis.closeTime;
 
+// A comparison whose Vision AI data check failed (VERİ UYUŞMAZLIĞI) is never labelled UYUMLU / KISMEN UYUMLU /
+// UYUMSUZ and carries no score: the computed values are only kept apart under `unverified`. Used when a result is
+// made (so the stored result and its history never say UYUMLU) and again when the panel view is built.
+export function markDataMismatch(comparison: any) {
+  if (!comparison || !["MATCH", "PARTIAL", "MISMATCH"].includes(comparison.status)) return comparison;
+  const { status, label, score, matches } = comparison;
+  return Object.assign(comparison, { status: "DATA_MISMATCH", label: AGREEMENT_TR.DATA_MISMATCH, score: null, matches: [], patternScore: null, patternStatus: "NOT_CALCULATED", patternZero: false, patternNote: "HESAPLANMADI – görsel AI verisi doğrulanamadı", unverified: { status, label, score, matches } });
+}
+
 export async function visionUsedToday(now = Date.now()) {
   return readJSON<number>(`chart-ai/vision-count/${dayKey(now)}`, 0, true);
 }
@@ -200,12 +209,15 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   let res: any;
   try {
     const { png, meta } = renderChartPng(candles);
+    const prev = candles[candles.length - 2];
+    const prevDir = prev ? Math.sign(prev.close - prev.open) : null;
     res = {
       ...(await runVision(png, symbol, tf, meta, now)),
       ...id,
       schema: VISION_SCHEMA,
       // Exactly what the model saw: the same closed candles as the math analysis of this candle.
-      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
+      // prevCandleDir: colour of the candle before the analysed one, so a misread of the previous candle is named.
+      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, imageVersion: meta.version, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), prevCandleDir: prevDir, lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
     };
   } catch (e: any) {
     res = { ...id, ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now };
@@ -217,6 +229,8 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
     // Data check and detailed disagreement report at run time (kept with the result and in its history).
     const m = { ...summarizeChart(analysis), candle: analysis.candle };
     res.dataCheck = visionDataCheck(m, res, tf, now);
+    // Failed data check (e.g. the model read the colour of the previous candle): kept as VERİ UYUŞMAZLIĞI.
+    if (res.dataCheck.status !== "CURRENT") markDataMismatch(res.comparison);
     res.disagreement = disagreementReport(m, res, { volume: volumeReport(candles, candles.length - 1, analysis) });
     // History first: the previous latest results (this version's and the legacy key, which older deployments
     // write without keeping history) and the new one are kept before either latest key is overwritten.
@@ -615,10 +629,7 @@ export async function chartView(now = Date.now()) {
       if (comparison && visionStatus) Object.assign(comparison, { relation: visionStatus.relation, current: visionStatus.current });
       // Same candle, but the Vision AI's data check failed (VERİ UYUŞMAZLIĞI): never presented as UYUMLU either. The
       // computed values are kept apart under `unverified`.
-      if (comparison && binding.status === "MATCHED" && !visionStatus?.current && ["MATCH", "PARTIAL", "MISMATCH"].includes(comparison.status)) {
-        const { status, label, score, matches } = comparison as any;
-        Object.assign(comparison, { status: "DATA_MISMATCH", label: "VERİ UYUŞMAZLIĞI", score: null, matches: [], patternScore: null, patternStatus: "NOT_CALCULATED", patternZero: false, patternNote: "HESAPLANMADI – görsel AI verisi doğrulanamadı", unverified: { status, label, score, matches } });
-      }
+      if (comparison && binding.status === "MATCHED" && !visionStatus?.current) markDataMismatch(comparison);
       // Only a current, data-checked result of this very candle can verify a formation (STALE / UNBOUND / CANDLE /
       // VERİ UYUŞMAZLIĞI → every Vision AI formation stays ONAYSIZ).
       const visionFormations = formations && vision?.ok ? verifyVisionPatterns(formations, vision, visionStatus?.current === true) : null;

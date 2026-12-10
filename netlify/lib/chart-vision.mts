@@ -71,6 +71,7 @@ const SCHEMA = {
 export function visionPrompt(symbol: string, tf: string, meta: ChartMeta) {
   return `Bu görüntü ${symbol}/USDT ${tf === "15m" ? "15 dakikalık" : "1 saatlik"} Binance spot mum grafiğidir (yalnızca kapanmış ${meta.candles} mum, en sağdaki en son kapanan mum).
 Görüntüdeki öğeler: yeşil mum = yükselen, kırmızı mum = düşen; sarı çizgi EMA 20, mavi çizgi EMA 50, mor çizgi EMA 200; alttaki çubuklar hacim; sağ eksende fiyat etiketleri.
+EN SON KAPANAN MUM İŞARETLİDİR: koyu mavi dikey bir sütunla vurgulanmıştır ve beyaz bir üçgen onu gösterir (genellikle üstünde). Sağında fiyat eksenine kadar boşluk bırakılmıştır; bu boşlukta mum yoktur. Vurgulu sütunun solundaki mum bir önceki mumdur ve son mum değildir. Son mumun gövdesi çok küçük olabilir; rengine dikkatle bak.
 Görünen fiyat aralığı: alt ${meta.min.toPrecision(6)} — üst ${meta.max.toPrecision(6)}.
 Görevin: grafiği GÖRSEL olarak oku ve şunları belirle (yalnızca en sağdaki, en son kapanmış muma kadar olan veriyi kullan):
 - trend: UP / DOWN / SIDEWAYS
@@ -80,9 +81,9 @@ Görevin: grafiği GÖRSEL olarak oku ve şunları belirle (yalnızca en sağdak
 - bias: LONG / SHORT / BEKLE (net değilse BEKLE)
 - confidence: 0–100 kendi tahmini güvenin
 - summary: en fazla 3 cümle Türkçe gerekçe
-- last_close: en sağdaki son mumun kapanış fiyatı (sağ eksendeki renkli son fiyat etiketinden oku)
-- last_candle: en sağdaki son mumun rengi: green / red / doji
-- volume: en sağdaki son mumun hacim çubuğu, önceki ~20 mumun hacmine göre: HIGH / NORMAL / LOW
+- last_close: işaretli son mumun kapanış fiyatı (sağ eksendeki renkli son fiyat etiketinden oku)
+- last_candle: YALNIZCA vurgulu sütundaki işaretli son mumun gövde rengi: green / red / doji (bir önceki mumun rengi değil)
+- volume: işaretli son mumun hacim çubuğu (aynı vurgulu sütunda), önceki ~20 mumun hacmine göre: HIGH / NORMAL / LOW
 Kurallar: yalnızca görüntüdeki bilgiyi kullan, fiyat uydurma, yatırım tavsiyesi verme, kaldıraç önerme. Yanıt yalnızca JSON.`;
 }
 
