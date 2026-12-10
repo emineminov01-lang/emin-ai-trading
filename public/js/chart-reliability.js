@@ -351,7 +351,12 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
   } else add("readClose", "Görsel AI'nin okuduğu kapanış", false, `last_close: ${why("last_close", vision.readClose === undefined)}`);
   if (vision.lastCandle && refDir !== null) {
     const vDir = vision.lastCandle === "UP" ? 1 : vision.lastCandle === "DOWN" ? -1 : 0;
-    add("lastCandle", "Son mum yönü", vDir === refDir || refDir === 0 || vDir === 0, `görsel AI ${vision.lastCandle === "UP" ? "yeşil" : vision.lastCandle === "DOWN" ? "kırmızı" : "nötr"}, Binance ${refDir > 0 ? "yeşil" : refDir < 0 ? "kırmızı" : "nötr"}`);
+    const ok = vDir === refDir || refDir === 0 || vDir === 0;
+    // The colour of the candle before it (stored when the Vision AI ran): when the model's colour is that one, it
+    // most likely read the previous candle. The check still fails; this only names the cause.
+    const prevRead = !ok && Number.isFinite(vd.prevCandleDir) && vd.prevCandleDir === vDir;
+    add("lastCandle", "Son mum yönü", ok, `görsel AI ${vision.lastCandle === "UP" ? "yeşil" : vision.lastCandle === "DOWN" ? "kırmızı" : "nötr"}, Binance ${refDir > 0 ? "yeşil" : refDir < 0 ? "kırmızı" : "nötr"}${prevRead ? " — görsel AI'nin rengi bir önceki mumun rengiyle aynı: son mum yerine bir önceki mumu okumuş" : ""}`);
+    if (prevRead) checks[checks.length - 1].cause = "PREVIOUS_CANDLE";
   } else add("lastCandle", "Son mum yönü", false, vision.lastCandle ? "Binance mum yönü bilinmiyor — doğrulanamadı" : `last_candle: ${why("last_candle", vision.lastCandle === undefined)}`);
   add("volumeField", "Görsel AI hacim yorumu", !!VISION_VOLUME_TR[vision.volume], VISION_VOLUME_TR[vision.volume] ? `${VISION_VOLUME_TR[vision.volume]} (geçerli)` : `volume: ${why("volume", vision.volume === undefined)}`);
   const dataKeys = ["sameCandle", "imageEnd", "imageClose", "readClose", "lastCandle", "volumeField"];

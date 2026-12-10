@@ -8,6 +8,12 @@ import { emaSeries, priceDecimals } from "../../public/js/engine.js";
 export const CHART_W = 1000;
 export const CHART_H = 600;
 export const CHART_CANDLES = 120;
+// Version of the drawn image (stored with every Vision AI result). 2 = the newest closed candle is marked
+// (highlighted column, white triangle, empty space up to the price axis), so the model reads that candle and
+// not the one before it.
+export const CHART_VERSION = 2;
+// Empty candle slots kept between the newest closed candle and the price axis.
+export const RIGHT_GAP_SLOTS = 3;
 
 type RGB = [number, number, number];
 const BG: RGB = [11, 18, 16];
@@ -15,6 +21,10 @@ const GRID: RGB = [30, 44, 36];
 const UP: RGB = [57, 232, 121];
 const DOWN: RGB = [255, 98, 98];
 const TEXT: RGB = [200, 216, 206];
+// Column behind the newest closed candle and the triangle that points at it.
+export const LAST_BAND: RGB = [30, 38, 64];
+export const LAST_MARK: RGB = [255, 255, 255];
+const LAST_DASH: RGB = [150, 160, 170];
 export const LINE_COLORS = { ema20: [245, 197, 66] as RGB, ema50: [74, 163, 255] as RGB, ema200: [199, 125, 255] as RGB };
 
 // ---------------------------------------------------------------------------
@@ -122,7 +132,7 @@ const niceStep = (range: number, target = 8) => {
 };
 const stepDecimals = (step: number) => Math.max(0, Math.min(8, Math.ceil(-Math.log10(step) - 1e-9)));
 
-export type ChartMeta = { candles: number; from: number; to: number; min: number; max: number; gridPrices: number[]; lastClose: number; width: number; height: number };
+export type ChartMeta = { candles: number; from: number; to: number; min: number; max: number; gridPrices: number[]; lastClose: number; width: number; height: number; version: number; lastX: number; markAbove: boolean };
 
 // `candles`: closed candles, oldest first (at least 200 recommended so EMA 200 is drawn).
 export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = CHART_H): { png: Buffer; meta: ChartMeta } {
@@ -154,7 +164,8 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
   min -= pad;
   max += pad;
   const y = (p: number) => priceB - ((p - min) / (max - min)) * (priceB - priceT);
-  const slot = (plotR - plotL) / cs.length;
+  // RIGHT_GAP_SLOTS empty slots after the newest closed candle: it never touches the axis line or the label.
+  const slot = (plotR - plotL) / (cs.length + RIGHT_GAP_SLOTS);
   const xc = (i: number) => plotL + slot * (i + 0.5);
 
   // Grid + price labels.
@@ -170,6 +181,11 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
   for (let i = 0; i < cs.length; i += 10) cv.line(xc(i), priceT, xc(i), volB, GRID);
   cv.line(plotR, priceT, plotR, volB, GRID);
   cv.line(plotL, priceB + 6, plotR, priceB + 6, GRID);
+
+  // Newest closed candle: highlighted column over the price and volume area (drawn under the candles).
+  const last = cs[cs.length - 1];
+  const lastX = xc(cs.length - 1);
+  cv.rect(lastX - slot / 2, priceT, lastX + slot / 2, volB, LAST_BAND);
 
   // Volume.
   const maxVol = Math.max(...cs.map((c) => c.volume)) || 1;
@@ -204,14 +220,21 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
     }
   }
 
-  // Last close marker on the axis.
-  const last = cs[cs.length - 1];
+  // White triangle pointing at the newest closed candle: above its high, or below its low when there is no room.
+  const markAbove = y(last.high) - 14 >= priceT;
+  for (let r = 0; r < 6; r++) {
+    const yy = markAbove ? y(last.high) - 4 - r : y(last.low) + 4 + r;
+    cv.rect(lastX - r, yy, lastX + r, yy, LAST_MARK);
+  }
+
+  // Last close marker on the axis, joined to the newest closed candle by a dashed line.
   const ly = y(last.close);
+  for (let x = lastX + bodyW / 2 + 2; x < plotR; x += 6) cv.rect(x, ly, Math.min(x + 2, plotR - 1), ly, LAST_DASH);
   cv.rect(plotR + 2, ly - 8, w - 2, ly + 8, last.close >= last.open ? UP : DOWN);
   cv.text(plotR + 6, ly - 5, last.close.toFixed(Math.max(dec, priceDecimals(last.close))), BG, 2);
 
   return {
     png: encodePng(w, h, cv.px),
-    meta: { candles: cs.length, from: cs[0].openTime, to: last.closeTime, min, max, gridPrices, lastClose: last.close, width: w, height: h },
+    meta: { candles: cs.length, from: cs[0].openTime, to: last.closeTime, min, max, gridPrices, lastClose: last.close, width: w, height: h, version: CHART_VERSION, lastX: Math.round(lastX), markAbove },
   };
 }
