@@ -14,7 +14,7 @@ import { DECISION_RULES, PATTERN_LABEL, STATUS_TR, TREND_TR, analyzeAt, buildCon
 import { COSTS, MIN_RELIABLE_N, buildDataset, calibration, compareEngines, datasetTable, htfSeries, htfTrendAt, learnCombo, learnFromTrades, maxDrawdown, mtfBreakdown, netSeries, netStats, simulateTrades, tradeCostR, walkForward } from "../public/js/chart-learning.js";
 import { parseVisionResponse } from "../public/js/chart-vision.js";
 import * as rel from "../public/js/chart-reliability.js";
-import { candle, klineRows, randomCandles, warmup, zigzag } from "./chart-helpers.mjs";
+import { candle, klineRows, pinClock, randomCandles, warmup, zigzag } from "./chart-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
@@ -509,9 +509,11 @@ test("1h → 15m: chronological, no look-ahead — changing later 1h candles nev
 // Server integration (local Blobs, Binance and the model mocked)
 // ---------------------------------------------------------------------------
 
-let server, dir, store, lib, vis;
+let server, dir, store, lib, vis, unpinClock;
 
 before(async () => {
+  // Fixed clock: the mocked candles (and so the math decision) never depend on the real time of the run.
+  unpinClock = pinClock();
   dir = mkdtempSync(join(tmpdir(), "blobs-rel-"));
   server = new BlobsServer({ directory: dir, token: "local", port: 0 });
   const { port } = await server.start();
@@ -526,6 +528,7 @@ after(async () => {
   vis?.setVisionGenerator(null);
   await server?.stop();
   rmSync(dir, { recursive: true, force: true });
+  unpinClock?.();
 });
 
 async function reset() {
@@ -774,8 +777,11 @@ test("dashboard: reliability report renders for every chart (all sections) with 
       assert.doesNotMatch(out, /undefined|NaN/, `${c.key}: no undefined / NaN in the panel`);
     }
     const xrp = view.combos.find((c) => c.key === "XRP-15m");
-    assert.match(p.caiRow(xrp), /VERİ UYUŞMAZLIĞI/, "row shows the data mismatch, not a coloured LONG");
-    assert.doesNotMatch(p.caiRow(xrp), /<b class="green">LONG<\/b>/);
+    // Görsel AI and Karar columns only: the Matematik column shows the math engine's own proposal (maybe LONG).
+    const [, , , , , , visCell, kararCell] = [...p.caiRow(xrp).matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+    assert.match(visCell, /VERİ UYUŞMAZLIĞI/, "row shows the data mismatch, not a coloured LONG");
+    assert.doesNotMatch(visCell, /<b class="(green|red)">(LONG|SHORT)<\/b>/);
+    assert.match(kararCell, /^<span class="tag neutral">BEKLE<\/span>/, "Karar BEKLE");
   } finally {
     vis.setVisionGenerator(null);
     net.restore();

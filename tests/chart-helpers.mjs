@@ -47,6 +47,22 @@ export function randomCandles(n, { seed = 7, tf = 900_000, start = 1_700_000_000
   return out;
 }
 
+// Fixed, deterministic test clock. The mocked Binance candles (klineRows) are a function of "now", so tests that
+// read the real clock got different candles — and a different math decision — depending on the hour they ran.
+// 11 Dec 2026 08:20 UTC: 5 min into the 15m candle 08:15–08:30 and 20 min into the 1h candle 08:00–09:00, so no
+// candle closes while a test runs. At this time the mocked 1h math engine says LONG (the case that used to fail).
+export const FIXED_NOW = Date.UTC(2026, 11, 11, 8, 20, 0);
+
+// Pins Date.now() (server code, mocked Binance, panel code) to `t` for the whole test file; returns the restore
+// function. Tests that move the browser clock (Date.now = …) keep working: they restore this pinned clock.
+export function pinClock(t = FIXED_NOW) {
+  const real = Date.now;
+  Date.now = () => t;
+  return () => {
+    Date.now = real;
+  };
+}
+
 // Binance /api/v3/klines mock (limit, endTime): prices are a function of the candle index, so pages
 // are consistent with each other. The still-forming candle is included last, like Binance.
 export function klineRows(interval, limit, endTime, now = Date.now()) {
