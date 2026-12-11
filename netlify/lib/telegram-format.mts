@@ -6,19 +6,27 @@ export const BOT_USERNAME = "EminAITrading2026Bot";
 export const TF_LABEL: Record<string, string> = { "15m": "15 dk", "1h": "1 saat" };
 export const DISCLAIMER = "<i>Yalnızca analiz ve bildirim — otomatik işlem açılmaz. Yatırım tavsiyesi değildir.</i>";
 
+// Whale Telegram notifications are switched off for every chat (PR #23). Whale tracking keeps
+// running — collection, history, 15m/1h pressure analysis and the dashboard — but no whale alert
+// is pushed to Telegram. A code constant on purpose: no environment variable, chat setting or bot
+// command (/start, /balina_ac) can switch whale notifications back on.
+export const WHALE_TELEGRAM_ALERTS_ENABLED = false;
+export const WHALE_ALERTS_OFF_TEXT =
+  "<i>Balina bildirimleri Telegram'da kapalıdır. Balina takibi ve analizleri panelde görünmeye devam eder.</i>";
+
 export type Subscriber = {
   chatId: number;
   chatType: string;
   tfs: string[]; // timeframes whose signal changes are pushed
   signals: boolean; // LONG / SHORT / BEKLE change alerts
-  whales: boolean; // whale BUY / SELL alerts
+  whales: boolean; // whale BUY / SELL alerts (ignored while WHALE_TELEGRAM_ALERTS_ENABLED is false)
   minWhaleUsd: number | null; // personal minimum on top of the per-coin thresholds
   summary?: boolean; // hourly 15m + 1h signal summary (on every closed 1h candle)
   subscribedAt: number;
 };
 
 export function defaultSubscriber(chatId: number, chatType: string, now = Date.now()): Subscriber {
-  return { chatId, chatType, tfs: ["15m", "1h"], signals: true, whales: true, minWhaleUsd: null, summary: true, subscribedAt: now };
+  return { chatId, chatType, tfs: ["15m", "1h"], signals: true, whales: WHALE_TELEGRAM_ALERTS_ENABLED, minWhaleUsd: null, summary: true, subscribedAt: now };
 }
 
 export const esc = (s: unknown) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
@@ -215,7 +223,7 @@ export function whaleSummaryMessage(recent: WhaleRow[], pressure: CoinPressure, 
 
 export const HELP = [
   `🤖 <b>EMIN AI TRADING Bot</b>`,
-  `BTC, ETH, XRP ve SOL için Binance Vadeli LONG / SHORT / BEKLE sinyalleri ve balina alım-satım bildirimleri.`,
+  `BTC, ETH, XRP ve SOL için Binance Vadeli LONG / SHORT / BEKLE sinyalleri, hedef (TP) ve stop (SL) bildirimleri.`,
   ``,
   `<b>Vadeli sinyaller (Binance Futures)</b>`,
   `/sinyal veya /vadeli — 15 dakika ve 1 saat sinyalleri (ayrı mesajlar)`,
@@ -234,11 +242,10 @@ export const HELP = [
   `/stop — aboneliği bitir`,
   `/zaman 15m | 1h | hepsi — sinyal bildirimi zaman dilimi`,
   `/sinyal_ac, /sinyal_kapat — vadeli sinyal ve hedef/stop bildirimleri`,
-  `/balina_ac, /balina_kapat — balina bildirimleri (yalnızca yeni, doğrulanmış, eşik üstü; aynı coin için varsayılan 60 dakika bekleme)`,
   `/ozet_ac, /ozet_kapat — saatlik vadeli sinyal özeti`,
-  `/esik 1m — kişisel balina alt sınırı (/esik varsayilan ile sıfırla)`,
   `/durum — sistem durumu: bot, Binance Futures taraması, coinler, 15 dk / 1 saat sinyaller, balina takibi, Bitvavo`,
   ``,
+  WHALE_ALERTS_OFF_TEXT,
   DISCLAIMER,
 ].join("\n");
 
@@ -250,10 +257,14 @@ export function settingsText(sub: Subscriber | null, whaleCooldownMin = 60) {
     `⚙️ <b>Bildirim ayarların</b>`,
     `Vadeli sinyal ve hedef/stop bildirimleri: <b>${sub.signals ? "AÇIK" : "KAPALI"}</b>`,
     `Zaman dilimi: <b>${tfs}</b>`,
-    `Balina bildirimleri: <b>${sub.whales ? "AÇIK" : "KAPALI"}</b>`,
+    `Balina bildirimleri: <b>${WHALE_TELEGRAM_ALERTS_ENABLED && sub.whales ? "AÇIK" : "KAPALI"}</b>`,
     `Saatlik sinyal özeti: <b>${sub.summary !== false ? "AÇIK" : "KAPALI"}</b>`,
-    `Balina eşikleri: ${thr}`,
-    `Balina spam önleme: aynı coin için en fazla ${whaleCooldownMin} dakikada bir bildirim; aynı işlem tekrar gönderilmez`,
+    ...(WHALE_TELEGRAM_ALERTS_ENABLED
+      ? [
+          `Balina eşikleri: ${thr}`,
+          `Balina spam önleme: aynı coin için en fazla ${whaleCooldownMin} dakikada bir bildirim; aynı işlem tekrar gönderilmez`,
+        ]
+      : [WHALE_ALERTS_OFF_TEXT]),
   ].join("\n");
 }
 
@@ -272,7 +283,6 @@ export const BOT_COMMANDS = [
   { command: "bakiye", description: "Bitvavo bakiyesi (yalnızca sahip)" },
   { command: "start", description: "Bildirimlere abone ol" },
   { command: "zaman", description: "Bildirim zaman dilimi (15m/1h/hepsi)" },
-  { command: "esik", description: "Kişisel balina alt sınırı" },
   { command: "durum", description: "Sistem durumu (bot, tarama, sinyaller, balina, Bitvavo)" },
   { command: "stop", description: "Aboneliği bitir" },
   { command: "yardim", description: "Komut listesi" },

@@ -195,16 +195,21 @@ test("queued old updates are ignored", async () => {
   assert.equal(tg.sent().length, 0);
 });
 
-test("whale alerts still reach the owner; unauthorized subscribers get nothing", async () => {
+test("notifications reach the owner only; unauthorized subscribers get nothing; no whale alerts", async () => {
   await reset();
-  await bot.saveSubscriber(fmt.defaultSubscriber(STRANGER, "private"));
+  await bot.saveSubscriber({ ...fmt.defaultSubscriber(STRANGER, "private"), whales: true });
   const now = Date.now();
   const whales = [{ s: "BTC", t: now, side: "BUY", qty: 10, usd: 900_000, px: 90_000, id: 9 }];
+  // A closed 1h candle triggers the hourly summary, so there is something to deliver.
+  const h = Math.floor(now / 3600_000) * 3600_000 - 3600_000;
+  const latest = { "BTC-1h": { direction: "BEKLE", entry: 1, candleOpenTime: h, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 } };
   const tg = fakeTelegram();
-  const r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg);
+  const r = await bot.notifySubscribers({ newWhales: whales, updated: ["BTC-1h"], latest, allWhales1h: whales }, now, tg);
   assert.equal(r.sent, 1);
+  assert.equal(r.whaleMessages, 0);
   assert.equal(tg.sent()[0].body.chat_id, OWNER);
-  assert.match(tg.sent()[0].body.text, /BALİNA BİLDİRİMİ/);
+  assert.match(tg.sent()[0].body.text, /SAATLİK SİNYAL ÖZETİ/);
+  assert.doesNotMatch(tg.sent()[0].body.text, /BALİNA|🐋/);
 });
 
 test("webhook requires the secret token header", async () => {

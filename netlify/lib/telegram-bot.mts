@@ -42,6 +42,8 @@ import {
   DISCLAIMER,
   HELP,
   TF_LABEL,
+  WHALE_ALERTS_OFF_TEXT,
+  WHALE_TELEGRAM_ALERTS_ENABLED,
   defaultSubscriber,
   esc,
   parseCommand,
@@ -369,11 +371,11 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
         const count = (await store().list({ prefix: CHAT_PREFIX })).blobs.length;
         if (count >= MAX_SUBSCRIBERS) return reply("Abone sınırına ulaşıldı. Komutlarla analizleri yine görebilirsin: /sinyal");
         await saveSubscriber(defaultSubscriber(chatId, chatType, now));
-      } else if (!sub.signals && !sub.whales && sub.summary === false) {
-        await saveSubscriber({ ...sub, signals: true, whales: true, summary: true });
+      } else if (!sub.signals && sub.summary === false) {
+        await saveSubscriber({ ...sub, signals: true, whales: WHALE_TELEGRAM_ALERTS_ENABLED, summary: true });
       }
       return reply(
-        `✅ <b>Bildirimlere abone oldun.</b>\nBinance Futures LONG / SHORT sinyallerini (15 dk ve 1 saat; giriş, TP1–TP3, stop, R/K), hedef/stop sonuçlarını ve balina alım-satım hareketlerini buraya göndereceğim.\n\n${HELP}`,
+        `✅ <b>Bildirimlere abone oldun.</b>\nBinance Futures LONG / SHORT sinyallerini (15 dk ve 1 saat; giriş, TP1–TP3, stop, R/K) ve hedef/stop sonuçlarını buraya göndereceğim.${WHALE_TELEGRAM_ALERTS_ENABLED ? "" : `\n${WHALE_ALERTS_OFF_TEXT}`}\n\n${HELP}`,
       );
     }
     case "stop":
@@ -432,8 +434,9 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
     case "balina_ac":
     case "balina_kapat":
       return needSub(async (s) => {
-        s.whales = cmd === "balina_ac";
+        s.whales = WHALE_TELEGRAM_ALERTS_ENABLED && cmd === "balina_ac";
         await saveSubscriber(s);
+        if (!WHALE_TELEGRAM_ALERTS_ENABLED) return `🔕 Balina bildirimleri <b>KAPALI</b>.\n${WHALE_ALERTS_OFF_TEXT}`;
         return `✅ Balina bildirimleri <b>${s.whales ? "AÇIK" : "KAPALI"}</b>`;
       });
     case "ozet_ac":
@@ -444,6 +447,8 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
         return `✅ Saatlik sinyal özeti <b>${s.summary ? "AÇIK" : "KAPALI"}</b>`;
       });
     case "esik": {
+      // The personal whale minimum only filters whale notifications, which are off on Telegram.
+      if (!WHALE_TELEGRAM_ALERTS_ENABLED) return reply(`🔕 Balina bildirimleri <b>KAPALI</b>; balina alt sınırı kullanılmıyor.\n${WHALE_ALERTS_OFF_TEXT}`);
       const a = (args[0] ?? "").toLowerCase();
       if (["varsayilan", "varsayılan", "sifirla", "sıfırla", "reset", "0"].includes(a)) {
         return needSub(async (s) => {
@@ -558,9 +563,13 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
   }
   state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
   const futStats = out.futures ? statsBundle(out.futures.records, out.futures.ledger ?? []) : null;
-  // Whales: only new, important and verified orders; each order is processed once, ever.
+  // Whales: Telegram whale notifications are disabled (WHALE_TELEGRAM_ALERTS_ENABLED = false).
+  // Whale orders are still collected and stored by the collector; here they are only marked as
+  // processed, so nothing old is ever announced if the push is switched back on in code later.
   const sentWhales = new Set(state.sentWhales ?? []);
-  const screened = screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now);
+  const screened: ReturnType<typeof screenWhales> = WHALE_TELEGRAM_ALERTS_ENABLED
+    ? screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now)
+    : { verified: [], rejected: [] };
   const freshWhales = screened.verified;
   for (const w of out.newWhales) sentWhales.add(whaleKey(w));
   state.sentWhales = [...sentWhales].slice(-MAX_SENT_WHALES);
@@ -581,7 +590,10 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     const subs = (await listSubscribers()).filter((sub) => isAuthorizedChat(sub.chatId));
     const whales1h = out.allWhales1h ?? (await recentWhales(1, now).catch(() => freshWhales));
     const pm = pressureMap(whales1h, out.latest, now);
-    const fullChanges: SignalChange[] = changes.map((c) => ({ ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws }));
+    // Pushed messages carry no whale lines while whale Telegram notifications are disabled.
+    const fullChanges: SignalChange[] = changes.map((c) =>
+      WHALE_TELEGRAM_ALERTS_ENABLED ? { ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws } : { ...c },
+    );
 
     // Futures summary: one message per timeframe, each subscriber gets only their timeframes.
     const futSummary = summaryDue && out.futures
@@ -592,7 +604,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
       : signalsOverview(
           Object.keys(TIMEFRAMES).map((tf) => ({
             tf,
-            rows: SYMBOLS.map((s) => ({ symbol: s, a: out.latest[`${s}-${tf}`] ?? null, ws: pm[s]?.[tf]?.ws ?? null })),
+            rows: SYMBOLS.map((s) => ({ symbol: s, a: out.latest[`${s}-${tf}`] ?? null, ws: WHALE_TELEGRAM_ALERTS_ENABLED ? (pm[s]?.[tf]?.ws ?? null) : null })),
           })),
           now,
           "SAATLİK SİNYAL ÖZETİ",
@@ -611,7 +623,8 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
           messages.push(ev.type === "NEW" ? futuresSignalMessage(ev.rec, st) : futuresEventMessage(ev, st));
         }
       }
-      if (sub.whales) {
+      // Never pushed while WHALE_TELEGRAM_ALERTS_ENABLED is false, whatever the chat's own setting says.
+      if (WHALE_TELEGRAM_ALERTS_ENABLED && sub.whales) {
         const mine = freshWhales.filter((w) => w.usd >= whaleThreshold(w.s, sub.minWhaleUsd));
         // Same coin at most once per cooldown window for this chat; big buys and sells shown apart.
         const cd = applyCooldown(mine, sub.chatId, cooldowns, now, cooldownMs);
@@ -644,6 +657,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
     futuresEvents: futEvents.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`),
     futuresSkipped: futSkipped,
+    whaleTelegram: WHALE_TELEGRAM_ALERTS_ENABLED ? "enabled" : "disabled",
     whaleAlerts: freshWhales.length,
     whaleMessages,
     whaleSuppressed,
@@ -682,7 +696,7 @@ export async function ensureWebhook(now = Date.now(), tgOverride?: TelegramClien
   await tg("setWebhook", { url, secret_token: secret, allowed_updates: ["message"], max_connections: 10 });
   await tg("setMyCommands", { commands: BOT_COMMANDS }).catch((e) => console.error("setMyCommands failed:", e?.message));
   await tg("setMyDescription", {
-    description: "EMIN AI TRADING: BTC, ETH, XRP ve SOL için LONG/SHORT/BEKLE sinyalleri (15 dk / 1 saat) ve balina alım-satım bildirimleri. Yalnızca analiz — otomatik işlem açılmaz.",
+    description: "EMIN AI TRADING: BTC, ETH, XRP ve SOL için LONG/SHORT/BEKLE sinyalleri (15 dk / 1 saat), hedef ve stop sonuçları. Yalnızca analiz — otomatik işlem açılmaz.",
   }).catch(() => {});
   state.webhook = { url, tag, at: now };
   await writeJSON("telegram/state", state);

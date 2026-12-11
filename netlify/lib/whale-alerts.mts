@@ -2,8 +2,16 @@
 // each coin at most once per cooldown window (default 60 minutes) per chat, and an order is never
 // announced twice. Pure functions, no I/O — the caller keeps the state in telegram/state.
 // Analysis and notifications only: nothing here can place, modify or cancel an order.
+//
+// Whale Telegram notifications are switched off for every chat (PR #23). Whale tracking itself —
+// collection, history, pressure analysis and the dashboard — keeps running; only the Telegram push
+// is disabled. This is a code constant on purpose: no environment variable, chat setting or bot
+// command (/start, /balina_ac) can turn whale notifications back on.
 import { SYMBOLS, WHALE_THRESHOLDS, fmtPrice, fmtUsd, whaleKey } from "../../public/js/engine.js";
 import { DISCLAIMER, TF_LABEL, dateTR, esc, timeTR, whaleThreshold, type CoinPressure, type WhaleRow } from "./telegram-format.mts";
+
+// The switch itself lives in telegram-format.mts (subscriber defaults and help texts need it too).
+export { WHALE_TELEGRAM_ALERTS_ENABLED } from "./telegram-format.mts";
 
 export const DEFAULT_WHALE_COOLDOWN_MIN = 60;
 export const WHALE_ALERT_MAX_AGE_MS = 20 * 60_000; // "new": never push whale orders older than this

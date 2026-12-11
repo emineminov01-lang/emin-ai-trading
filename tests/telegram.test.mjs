@@ -141,7 +141,9 @@ test("owner chat (TELEGRAM_CHAT_ID) is subscribed by default", async () => {
   const subs = await bot.listSubscribers();
   assert.equal(subs.length, 1);
   assert.equal(subs[0].chatId, OWNER);
-  assert.ok(subs[0].signals && subs[0].whales);
+  assert.ok(subs[0].signals);
+  // Whale Telegram notifications are switched off (PR #23): not even the owner gets them by default.
+  assert.equal(subs[0].whales, false);
 });
 
 test("signal changes: baseline first, then LONG/SHORT/BEKLE changes are pushed", async () => {
@@ -175,33 +177,22 @@ test("signal changes: baseline first, then LONG/SHORT/BEKLE changes are pushed",
   assert.deepEqual(r.signalChanges, []);
 });
 
-test("whale buy/sell alerts respect thresholds, age and personal minimum", async () => {
+test("whale buy/sell orders are never pushed to Telegram (PR #23)", async () => {
   await reset();
   const tg = fakeTelegram();
   const now = Date.now();
   const whales = [
     { s: "BTC", t: now - 60_000, side: "BUY", qty: 10, usd: 900_000, px: 90_000, id: 1 },
     { s: "SOL", t: now - 120_000, side: "SELL", qty: 1000, usd: 150_000, px: 150, id: 2 },
-    { s: "ETH", t: now - 3600_000, side: "BUY", qty: 100, usd: 300_000, px: 3000, id: 3 }, // too old
+    { s: "ETH", t: now - 3600_000, side: "BUY", qty: 100, usd: 300_000, px: 3000, id: 3 },
   ];
-  let r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg);
-  assert.equal(r.whaleAlerts, 2);
-  const text = tg.sent()[0].body.text;
-  assert.match(text, /BALİNA BİLDİRİMİ/);
-  assert.match(text, /<b>BTC\/USDT<\/b>[\s\S]*🟢 <b>BÜYÜK ALIM<\/b>/);
-  assert.match(text, /<b>SOL\/USDT<\/b>[\s\S]*🔴 <b>BÜYÜK SATIŞ<\/b>/);
-  assert.doesNotMatch(text, /ETH\/USDT/);
-  assert.match(text, /Hacim: <b>\$900K<\/b>/);
-  assert.match(text, /Önem derecesi: /);
-  assert.match(text, /Zaman: .*\(TSİ\)/);
-
-  // Owner raises the personal minimum to $1M → no alert for these orders (fresh state, so the
-  // orders are not skipped merely as already processed).
-  await reset();
-  await bot.saveSubscriber({ ...fmt.defaultSubscriber(OWNER, "private"), minWhaleUsd: 1_000_000 });
-  const tg2 = fakeTelegram();
-  r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg2);
-  assert.equal(tg2.sent().length, 0);
+  // Even a chat whose stored setting still says whales: true (from before the switch-off).
+  await bot.saveSubscriber({ ...fmt.defaultSubscriber(OWNER, "private"), whales: true });
+  const r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tg);
+  assert.equal(r.whaleTelegram, "disabled");
+  assert.equal(r.whaleAlerts, 0);
+  assert.equal(r.whaleMessages, 0);
+  assert.equal(tg.sent().length, 0);
 });
 
 test("hourly summary is sent once per closed 1h candle", async () => {
@@ -221,14 +212,15 @@ test("hourly summary is sent once per closed 1h candle", async () => {
 test("blocked chats are removed; owner /stop disables alerts instead", async () => {
   await reset();
   await bot.saveSubscriber(fmt.defaultSubscriber(555, "private"));
-  const now = Date.now();
-  const whales = [{ s: "BTC", t: now, side: "BUY", qty: 10, usd: 900_000, px: 90_000, id: 9 }];
+  // A closed 1h candle triggers the hourly summary for every subscriber.
+  const h = 1_700_000_000_000 - (1_700_000_000_000 % 3600_000);
+  const latest = { "BTC-1h": analysis("BEKLE", h) };
   const tg = fakeTelegram();
   const tgWrap = async (m, b) => {
     if (m === "sendMessage" && b.chat_id === 555) throw new tgLib.TelegramError("sendMessage", 403, "blocked");
     return tg(m, b);
   };
-  const r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales }, now, tgWrap);
+  const r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest, allWhales1h: [] }, h + 4000_000, tgWrap);
   assert.equal(r.removed, 1);
   assert.equal(r.sent, 1);
   assert.equal(await bot.getSubscriber(555), null);
@@ -254,8 +246,10 @@ test("commands: /start, /zaman, /esik, /durum, /sinyal, /btc", async () => {
     assert.ok(await bot.getSubscriber(777));
     await send("/zaman 1h");
     assert.deepEqual((await bot.getSubscriber(777)).tfs, ["1h"]);
+    // Whale notifications are off on Telegram, so the personal whale minimum is not used.
     await send("/esik 2m");
-    assert.equal((await bot.getSubscriber(777)).minWhaleUsd, 2_000_000);
+    assert.equal((await bot.getSubscriber(777)).minWhaleUsd, null);
+    assert.match(tg.sent().at(-1).body.text, /Balina bildirimleri <b>KAPALI<\/b>/);
     await send("/durum");
     assert.match(tg.sent().at(-1).body.text, /Otomatik işlem: <b>KAPALI<\/b>/);
     await send("/spot");
