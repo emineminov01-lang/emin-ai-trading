@@ -16,16 +16,18 @@ import { BlobsServer } from "@netlify/blobs/server";
 import { TIMEFRAMES, fmtPrice } from "../public/js/engine.js";
 import { PATTERN_LABEL, STATUS_TR, TREND_TR } from "../public/js/chart-patterns.js";
 import { BINDING_TR, VISION_SCHEMA, bindVision, candleTimes } from "../public/js/chart-vision.js";
-import { klineRows } from "./chart-helpers.mjs";
+import { klineRows, pinClock } from "./chart-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
 const COINS = ["BTC", "ETH", "XRP", "SOL"];
 const TFS = ["15m", "1h"];
 const MS = { "15m": 900_000, "1h": 3_600_000 };
-let server, dir, store, lib, vis;
+let server, dir, store, lib, vis, unpinClock;
 
 before(async () => {
+  // Fixed clock: the mocked candles, the server and the panel never depend on the real time of the run.
+  unpinClock = pinClock();
   dir = mkdtempSync(join(tmpdir(), "blobs-binding-"));
   server = new BlobsServer({ directory: dir, token: "local", port: 0 });
   const { port } = await server.start();
@@ -40,6 +42,7 @@ after(async () => {
   vis?.setVisionGenerator(null);
   await server?.stop();
   rmSync(dir, { recursive: true, force: true });
+  unpinClock?.();
 });
 
 async function reset() {
@@ -334,6 +337,15 @@ function panel(view) {
   return { ...api, $ };
 }
 
+// Columns of a panel row: Coin, TF, formasyon, Trend, Destek / Direnç, Matematik, Görsel AI, Karar, skor, başarı.
+// The Matematik column always shows the math engine's own proposal (it may be a green LONG); the Vision AI and
+// trade-decision checks below look only at the Görsel AI and Karar columns, so they never depend on that proposal.
+function cells(row) {
+  const out = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+  assert.equal(out.length, 10, "panel row has 10 columns");
+  return { vision: out[6], karar: out[7] };
+}
+
 function detail(p, c) {
   p.$("caiSymbol").value = c.symbol;
   p.$("caiTf").value = c.tf;
@@ -360,8 +372,8 @@ for (const tf of TFS) {
           const p0 = panel(view0);
           const c0 = view0.combos.find((c) => c.key === key);
           assert.equal(p0.caiVisionCurrent(c0), true);
-          const row0 = p0.caiRow(c0);
-          assert.match(row0, /<b class="green">LONG<\/b>/, "current result shown");
+          const row0 = cells(p0.caiRow(c0));
+          assert.match(row0.vision, /<b class="green">LONG<\/b>/, "current result shown");
           const out0 = detail(p0, c0);
           assert.match(out0, /EŞLEŞTİ \(aynı coin, zaman dilimi ve en son kapanan mum\)/);
           assert.match(out0, /Analiz edilen mum \(görsel AI\): başlangıç [^<]+ · bitiş [^<]+ · kapanış /);
@@ -370,9 +382,9 @@ for (const tf of TFS) {
           // A new analysis of this chart is running: the previous result is not used as the new one.
           p0.pending({ key, seq: 1, symbol, tf });
           assert.equal(p0.caiVisionCurrent(c0), false);
-          const rowP = p0.caiRow(c0);
-          assert.match(rowP, /ANALİZ SÜRÜYOR/);
-          assert.doesNotMatch(rowP, /<b class="green">LONG<\/b>/);
+          const rowP = cells(p0.caiRow(c0));
+          assert.match(rowP.vision, /ANALİZ SÜRÜYOR/);
+          assert.doesNotMatch(rowP.vision, /LONG|SHORT/, "the previous result is not shown while a new analysis runs");
           assert.match(detail(p0, c0), /ANALİZ SÜRÜYOR<\/b> · [A-Z]+ (15m|1h) için yeni görsel AI analizi tamamlanmadı/);
           // A running analysis of another chart does not affect this one.
           p0.pending({ key: "XXX-15m", seq: 2, symbol: "XXX", tf: "15m" });
@@ -392,9 +404,13 @@ for (const tf of TFS) {
         const view1 = JSON.parse(JSON.stringify(await lib.chartView(now)));
         const p1 = panel(view1);
         const c1 = view1.combos.find((c) => c.key === key);
-        const row1 = p1.caiRow(c1);
-        assert.match(row1, /UYUŞMAZLIK · farklı mum: görsel AI \d\d:\d\d, matematik \d\d:\d\d kapanışlı · güncel değil/);
-        assert.doesNotMatch(row1, /<b class="green">LONG<\/b>/);
+        const row1 = cells(p1.caiRow(c1));
+        assert.match(row1.vision, /UYUŞMAZLIK · farklı mum: görsel AI \d\d:\d\d, matematik \d\d:\d\d kapanışlı · güncel değil/);
+        assert.doesNotMatch(row1.vision, /<b class="(green|red)">(LONG|SHORT)<\/b>/, "old Vision AI bias not shown as current");
+        // Karar: always BEKLE for a different candle, whatever the math engine proposes.
+        assert.match(row1.karar, /^<span class="tag neutral">BEKLE<\/span>/);
+        assert.doesNotMatch(row1.karar, /tag (buy|sell)/);
+        if (c1.math.decision.action !== "BEKLE") assert.match(row1.karar, new RegExp(`UYUŞMAZLIK → BEKLE <span class="muted">\\(matematik ${c1.math.decision.action}\\)</span>`));
         const out1 = detail(p1, c1);
         assert.match(out1, /Matematik \/ görsel AI eşleştirmesi \([^)]+\): <span class="red">UYUŞMAZLIK<\/span>/);
         assert.match(out1, /tarihsel karşılaştırma: [^<]+ — güncel karar için kullanılmaz/);

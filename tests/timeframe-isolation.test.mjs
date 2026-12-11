@@ -17,7 +17,7 @@ import { TIMEFRAMES, fmtPrice } from "../public/js/engine.js";
 import { PATTERN_LABEL, STATUS_TR, TREND_TR } from "../public/js/chart-patterns.js";
 import { VISION_SCHEMA, bindVision, mathIdentityIssues, signalGate } from "../public/js/chart-vision.js";
 import { mtfReport, tfCheck, visionDataCheck, expectedOpen } from "../public/js/chart-reliability.js";
-import { klineRows } from "./chart-helpers.mjs";
+import { klineRows, pinClock } from "./chart-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
@@ -25,9 +25,11 @@ const COINS = ["BTC", "ETH", "XRP", "SOL"];
 const TFS = ["15m", "1h"];
 const MS = { "15m": 900_000, "1h": 3_600_000 };
 const OTHER = { "15m": "1h", "1h": "15m" };
-let server, dir, store, lib, vis;
+let server, dir, store, lib, vis, unpinClock;
 
 before(async () => {
+  // Fixed clock: the mocked candles, the server and the panel never depend on the real time of the run.
+  unpinClock = pinClock();
   dir = mkdtempSync(join(tmpdir(), "blobs-tf-iso-"));
   server = new BlobsServer({ directory: dir, token: "local", port: 0 });
   const { port } = await server.start();
@@ -42,6 +44,7 @@ after(async () => {
   vis?.setVisionGenerator(null);
   await server?.stop();
   rmSync(dir, { recursive: true, force: true });
+  unpinClock?.();
 });
 
 async function reset() {
@@ -329,9 +332,17 @@ for (const tf of TFS) {
 for (const tf of TFS) {
   test(`server: a Binance failure of ${tf} never breaks ${OTHER[tf]} (all coins)`, async () => {
     await reset();
+    const now = Date.now();
+    // Baseline at the same (fixed) time with both timeframes healthy.
+    const okNet = mockBinance();
+    let base;
+    try {
+      base = await lib.chartView(now);
+    } finally {
+      okNet.restore();
+    }
     const net = mockBinance((_s, interval) => interval === tf);
     try {
-      const now = Date.now();
       const view = await lib.chartView(now);
       assert.equal(view.errors.filter((e) => e.includes(`-${tf}:`)).length, 4, view.errors.join(" | "));
       for (const s of COINS) {
@@ -342,10 +353,23 @@ for (const tf of TFS) {
         assert.equal(bad.signal.status, "NO_DATA");
         assert.ok(good.math, `${s} ${OTHER[tf]} still analysed`);
         assert.equal(good.reliability.math.status, "CURRENT");
-        assert.equal(good.signal.action, good.math.decision.action, `${s} ${OTHER[tf]}: signal unaffected`);
+        // The healthy timeframe is unaffected: same candle, same math decision, same trade signal as without the
+        // failure. No Vision AI result is stored, so that signal is BEKLE (UNVERIFIED) even when math says LONG / SHORT.
+        const ref = base.combos.find((c) => c.key === good.key);
+        assert.deepEqual([good.math.openTime, good.math.closeTime], [ref.math.openTime, ref.math.closeTime], `${s} ${OTHER[tf]}: same candle`);
+        assert.equal(good.math.decision.action, ref.math.decision.action, `${s} ${OTHER[tf]}: math decision unaffected`);
+        assert.deepEqual([good.signal.action, good.signal.status], [ref.signal.action, ref.signal.status], `${s} ${OTHER[tf]}: signal unaffected`);
+        assert.deepEqual([good.signal.action, good.signal.status], ["BEKLE", "UNVERIFIED"], `${s} ${OTHER[tf]}: no Vision AI result → BEKLE`);
+        assert.equal(good.signal.mathAction, good.math.decision.action);
         assert.equal(good.reliability.mtf.own.status, "CURRENT");
         assert.equal(good.reliability.mtf.checks[tf].status, "MISSING");
-        assert.ok(!good.reliability.warnings.some((w) => w.level === "error"), `${s} ${OTHER[tf]}: no error caused by ${tf}`);
+        // No error caused by the failure: the same errors as without it (when math says LONG / SHORT, that is only
+        // the "GÖRSEL AI DOĞRULAMASI YOK → BEKLE" safety warning), and none of them about the failed timeframe.
+        const errs = (c) => c.reliability.warnings.filter((w) => w.level === "error").map((w) => w.text);
+        assert.deepEqual(errs(good), errs(ref), `${s} ${OTHER[tf]}: no error caused by ${tf}`);
+        assert.ok(!errs(good).some((t) => t.includes(tf)), `${s} ${OTHER[tf]}: no ${tf} error`);
+        if (good.math.decision.action === "BEKLE") assert.deepEqual(errs(good), [], `${s} ${OTHER[tf]}: math BEKLE → no error`);
+        else assert.ok(errs(good).every((t) => /GÖRSEL AI DOĞRULAMASI YOK/.test(t)), `${s} ${OTHER[tf]}: only the missing Vision AI check`);
         assert.deepEqual(good.reliability.stale, [], `${s} ${OTHER[tf]}: ${tf} failure is not its stale data`);
       }
       // The scheduled run keeps going for the healthy timeframe and stores nothing for the failed one.

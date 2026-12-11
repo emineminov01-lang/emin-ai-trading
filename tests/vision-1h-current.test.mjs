@@ -18,7 +18,7 @@ import { BlobsServer } from "@netlify/blobs/server";
 import { TIMEFRAMES, fmtPrice } from "../public/js/engine.js";
 import { PATTERN_LABEL, STATUS_TR, TREND_TR } from "../public/js/chart-patterns.js";
 import { bindVision, candleTimes } from "../public/js/chart-vision.js";
-import { klineRows } from "./chart-helpers.mjs";
+import { klineRows, pinClock } from "./chart-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
@@ -27,9 +27,12 @@ const TFS = ["15m", "1h"];
 const MS = { "15m": 900_000, "1h": 3_600_000 };
 // Moment of the live BTC 1h test: newest closed 1h candle 13:00–14:00 UTC, newest closed 15m candle 14:30–14:45.
 const NOW = Date.UTC(2026, 11, 9, 14, 48, 6, 249);
-let server, dir, store, lib, vis;
+let server, dir, store, lib, vis, unpinClock;
 
 before(async () => {
+  // Fixed clock at the live case (NOW): the server stamps the Binance fetch time with the clock while the checks
+  // run at NOW, so a real clock far from NOW made the data look hours old (ESKİ VERİ).
+  unpinClock = pinClock(NOW);
   dir = mkdtempSync(join(tmpdir(), "blobs-v1h-"));
   server = new BlobsServer({ directory: dir, token: "local", port: 0 });
   const { port } = await server.start();
@@ -44,6 +47,7 @@ after(async () => {
   vis?.setVisionGenerator(null);
   await server?.stop();
   rmSync(dir, { recursive: true, force: true });
+  unpinClock?.();
 });
 
 async function reset() {

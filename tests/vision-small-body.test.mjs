@@ -30,7 +30,7 @@ import { analyzeAt, buildContext, summarizeChart, validateCandles, FAKE_BREAKOUT
 import { bindVision, compareAnalyses, signalGate } from "../public/js/chart-vision.js";
 import { SMALL_BODY_PCT, visionDataCheck, volumeReport } from "../public/js/chart-reliability.js";
 import { classifyFormations, formationScore, patternAgreement, verifyVisionPatterns } from "../public/js/chart-consensus.js";
-import { warmup, zigzag } from "./chart-helpers.mjs";
+import { pinClock, warmup, zigzag } from "./chart-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
@@ -42,9 +42,13 @@ const CLOSE = OPEN + TF - 1; // 07:14:59.999 UTC → "Mum kapanışı 07:15 UTC"
 const RUN_AT = LIVE.storedVision.at; // 07:19:47 UTC
 const NOW = Date.parse("2026-12-11T07:21:00Z");
 
-let server, dir, store, lib, vis, img;
+let server, dir, store, lib, vis, img, unpinClock;
 
 before(async () => {
+  // Fixed clock at the moment of the live run: the server stamps the Binance fetch time (fetchedAt) with the clock,
+  // while the checks below are evaluated at NOW. With the real clock a run before 07:21 UTC saw the data as
+  // "fetched hours ago" (ESKİ VERİ) and a run on another day as fetched in the future.
+  unpinClock = pinClock(RUN_AT);
   dir = mkdtempSync(join(tmpdir(), "blobs-smallbody-"));
   server = new BlobsServer({ directory: dir, token: "local", port: 0 });
   const { port } = await server.start();
@@ -60,6 +64,7 @@ after(async () => {
   vis?.setVisionGenerator(null);
   await server?.stop();
   rmSync(dir, { recursive: true, force: true });
+  unpinClock?.();
 });
 
 async function reset() {
