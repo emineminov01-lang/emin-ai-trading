@@ -1,6 +1,6 @@
 // /durum — system status message (pure formatting, no I/O). Turkish, Telegram HTML parse mode.
 import { FUTURES_SYMBOLS, fmtFut } from "../../public/js/futures.js";
-import { BOT_USERNAME, DISCLAIMER, TF_LABEL, dateTR, esc, settingsText, type Subscriber } from "./telegram-format.mts";
+import { BOT_USERNAME, DISCLAIMER, TF_LABEL, WHALE_TELEGRAM_ALERTS_ENABLED, dateTR, esc, settingsText, type Subscriber } from "./telegram-format.mts";
 import { statsLine, type FuturesStats } from "./futures-format.mts";
 
 const SEP = "━━━━━━━━━━━━━━━";
@@ -144,7 +144,9 @@ function whaleSection(i: StatusInput) {
     out.push(h.count ? `Son 1 saat: ${h.count} büyük işlem · 🟢 ${h.buys} alım ${usd(h.buyUsd)} / 🔴 ${h.sells} satış ${usd(h.sellUsd)}` : `Son 1 saat: eşik üstü işlem yok`);
   } else out.push(`Son 1 saat: veri okunamadı`);
   if (w.lastGapAt && i.now - w.lastGapAt < 24 * 3600_000) out.push(`⚠️ Son 24 saatte veri boşluğu: ${ago(w.lastGapAt, i.now)}`);
-  if (i.sub) out.push(`Balina bildirimlerin: <b>${i.sub.whales ? "AÇIK" : "KAPALI"}</b>`);
+  // Whale tracking runs; only the Telegram push is off (WHALE_TELEGRAM_ALERTS_ENABLED = false).
+  if (!WHALE_TELEGRAM_ALERTS_ENABLED) out.push(`Telegram balina bildirimleri: <b>KAPALI</b> (takip ve analiz çalışıyor)`);
+  else if (i.sub) out.push(`Balina bildirimlerin: <b>${i.sub.whales ? "AÇIK" : "KAPALI"}</b>`);
   return out;
 }
 

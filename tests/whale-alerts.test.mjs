@@ -1,6 +1,6 @@
-// Whale alert spam protection: verification, importance, per-coin cooldown and the end-to-end
-// Telegram path (no duplicate order, one alert per coin per window). Offline: Telegram is faked and
-// Netlify Blobs runs locally.
+// Whale alert screening: verification, importance and per-coin cooldown (pure functions), plus the
+// end-to-end Telegram path, which since PR #23 never pushes a whale order. Offline: Telegram is faked
+// and Netlify Blobs runs locally.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -138,42 +138,18 @@ test("message: big buys and big sells shown apart with coin, volume, direction, 
   assert.match(text, /en erken 60 dakika sonra/);
 });
 
-test("notifySubscribers: same order never twice; same coin at most once per 60 minutes", async () => {
+// PR #23: whale Telegram notifications are switched off. The screening/cooldown functions above
+// stay tested as pure functions; end to end, no whale order is ever pushed.
+test("notifySubscribers: whale orders are never pushed, across cooldown windows (PR #23)", async () => {
   await reset();
   const now = Date.now();
   const w1 = btc(now - 60_000);
-
-  let tg = fakeTelegram();
-  let r = await bot.notifySubscribers({ newWhales: [w1], updated: [], latest: {}, allWhales1h: [w1] }, now, tg);
-  assert.equal(r.whaleMessages, 1);
-  assert.equal(tg.sent().length, 1);
-
-  // The collector reports the same order again → not sent.
-  tg = fakeTelegram();
-  r = await bot.notifySubscribers({ newWhales: [w1], updated: [], latest: {}, allWhales1h: [w1] }, now + 60_000, tg);
-  assert.equal(tg.sent().length, 0);
-  assert.ok(r.whaleRejected.some((x) => x.endsWith(":tekrar")));
-
-  // A new BTC order 10 minutes later → inside the cooldown, counted but not sent.
-  const t2 = now + 10 * 60_000;
-  const w2 = btc(t2 - 30_000);
-  tg = fakeTelegram();
-  r = await bot.notifySubscribers({ newWhales: [w2], updated: [], latest: {}, allWhales1h: [w1, w2] }, t2, tg);
-  assert.equal(tg.sent().length, 0);
-  assert.equal(r.whaleSuppressed, 1);
-
-  // A SOL order at the same time is a different coin → sent.
-  const sol = { s: "SOL", t: t2 - 20_000, side: "SELL", qty: 1000, usd: 150_000, px: 150, id: 77 };
-  tg = fakeTelegram();
-  r = await bot.notifySubscribers({ newWhales: [sol], updated: [], latest: {}, allWhales1h: [sol] }, t2, tg);
-  assert.equal(tg.sent().length, 1);
-  assert.match(tg.sent()[0].body.text, /SOL\/USDT/);
-
-  // 61 minutes after the first alert, a new BTC order goes out and mentions the suppressed one.
-  const t3 = now + 61 * 60_000;
-  const w3 = btc(t3 - 30_000);
-  tg = fakeTelegram();
-  r = await bot.notifySubscribers({ newWhales: [w3], updated: [], latest: {}, allWhales1h: [w3] }, t3, tg);
-  assert.equal(tg.sent().length, 1);
-  assert.match(tg.sent()[0].body.text, /Önceki bekleme süresinde 1 işlem daha görüldü/);
+  const sol = { s: "SOL", t: now - 20_000, side: "SELL", qty: 1000, usd: 150_000, px: 150, id: 77 };
+  for (const [t, list] of [[now, [w1]], [now + 60_000, [w1]], [now + 10 * 60_000, [btc(now + 10 * 60_000 - 30_000), sol]], [now + 61 * 60_000, [btc(now + 61 * 60_000 - 30_000)]]]) {
+    const tg = fakeTelegram();
+    const r = await bot.notifySubscribers({ newWhales: list, updated: [], latest: {}, allWhales1h: list }, t, tg);
+    assert.equal(tg.sent().length, 0);
+    assert.equal(r.whaleMessages, 0);
+    assert.equal(r.whaleTelegram, "disabled");
+  }
 });

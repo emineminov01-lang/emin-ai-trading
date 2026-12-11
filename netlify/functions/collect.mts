@@ -1,6 +1,7 @@
 // Scheduled every 5 minutes (published deploys only): records whale orders, spot closed-candle
 // signals and Binance Futures LONG/SHORT signals with their outcomes into Netlify Blobs, then pushes
-// Telegram notifications (futures signals, target/stop results, whale orders, hourly summary).
+// Telegram notifications (futures signals, target/stop results, hourly summary). Whale orders are
+// still collected and stored here, but no whale notification is pushed to Telegram.
 // Analysis and notifications only — no order is ever sent.
 import type { Config } from "@netlify/functions";
 import { runCollector } from "../lib/collector.mts";
