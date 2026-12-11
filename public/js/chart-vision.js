@@ -87,7 +87,7 @@ export function bindVision(math, vision, symbol, tf, now = Date.now()) {
 // read the same data as Binance, both engines agree and risk / reward is at least DECISION_RULES.minRR.
 //   NO_DATA     VERİ YOK                  no valid math analysis of this chart
 //   MISMATCH    UYUŞMAZLIK                coin, timeframe or candle close time differ, or not verifiable
-//   INCOMPLETE  EKSİK VERİ                the analysis lacks the closed candle, the close or the trade levels
+//   INCOMPLETE  EKSİK VERİ                the analysis lacks the closed candle, its OHLCV, the close or the trade levels
 //   STALE       ESKİ VERİ                 the math analysis is not on the newest closed candle / old Binance data
 //   RR          RİSK/ÖDÜL YETERSİZ        risk / reward below DECISION_RULES.minRR (1.5)
 //   UNVERIFIED  GÖRSEL AI DOĞRULAMASI YOK no Vision AI result for this very candle → not cross-checked
@@ -132,6 +132,10 @@ export function signalGate(math, binding, symbol, tf, { dataStatus = null, now =
     else if (math.closeTime >= now) incomplete.push("analiz edilen mum henüz kapanmadı");
     if (math.data && math.data.closedOnly === false) incomplete.push("analizde oluşmakta olan mum var");
     if (!Number.isFinite(math.close)) incomplete.push("kapanış fiyatı yok");
+    // PR #21: the OHLCV of the analysed candle is what the Vision AI result is checked against; without it a LONG /
+    // SHORT cannot be verified.
+    const oc = math.candle;
+    if (trade && !(oc && ["open", "high", "low", "close"].every((f) => Number.isFinite(oc[f])))) incomplete.push("analiz edilen mumun OHLCV verisi yok");
     // An analysis made before its candle closed is never confirmed.
     if (Number.isFinite(math.checkedAt) && Number.isFinite(math.closeTime) && math.checkedAt <= math.closeTime) incomplete.push("matematiksel analiz mum kapanmadan yapılmış; onaylanmaz");
     if (trade && !(lv && [lv.sl, lv.tp1, lv.tp2, lv.tp3].every(Number.isFinite))) incomplete.push("stop / hedef seviyeleri eksik");

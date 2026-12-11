@@ -217,7 +217,8 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
       schema: VISION_SCHEMA,
       // Exactly what the model saw: the same closed candles as the math analysis of this candle.
       // prevCandleDir: colour of the candle before the analysed one, so a misread of the previous candle is named.
-      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, imageVersion: meta.version, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), prevCandleDir: prevDir, lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
+      // imageLast: OHLCV of the newest candle exactly as drawn, compared field by field with the Binance candle.
+      data: { market: "Binance spot", source: data?.source ?? null, interval: tf, fetchedAt: data?.fetchedAt ?? null, imageCandles: meta.candles, imageFrom: meta.from, imageTo: meta.to, imageVersion: meta.version, imageLast: meta.last, zoomCandles: meta.zoom?.candles ?? null, lastClose: meta.lastClose, mathClose: analysis.close, lastCandleDir: Math.sign(analysis.candle.close - analysis.candle.open), prevCandleDir: prevDir, lagCandles: lag, expectedLastOpenTime: expectedLastOpen(tf, now) },
     };
   } catch (e: any) {
     res = { ...id, ok: false, error: "Grafik görüntüsü oluşturulamadı; matematiksel analiz geçerli.", model: VISION_MODEL, at: now };

@@ -1251,8 +1251,12 @@ const ps=(c.math?.patterns||[]).filter(p=>!String(p.type).startsWith("VOLUME_"))
 const it=(p,cls)=>({...p,class:cls,classLabel:CAI_FCLS[cls],reason:p.detail||""});
 return {confirmed:ps.filter(p=>p.status==="CONFIRMED").map(p=>it(p,"CONFIRMED")),unconfirmed:ps.filter(p=>p.status==="PENDING").map(p=>it(p,"UNCONFIRMED")),rejected:ps.filter(p=>p.status==="FAILED").map(p=>it(p,"REJECTED"))};
 }
+// Mathematical verification steps of a formation (fake breakout / Bear trap / Bull trap), shown under its group.
+function caiFormChecks(list){
+return list.filter(p=>Array.isArray(p.checks)&&p.checks.length).map(p=>`<div class="note"><small><b>${esc(p.label||PATTERN_LABEL[p.type]||p.type)}</b> — matematiksel doğrulama: ${p.checks.map(k=>`${caiChk(k.ok)} ${esc(k.label)} <span class="muted">(${esc(k.detail)})</span>`).join(" · ")}</small></div>`).join("");
+}
 function caiFormGroup(title,list,cls){
-return `<div class="note"><b>${title}</b> <small>(${list.length})</small></div><div>${list.length?list.map(p=>`<span class="pill ${cls==="CONFIRMED"?(p.dir>0?"bull":p.dir<0?"bear":""):"pending"}" title="${esc(p.reason||"")}">${esc(p.label||PATTERN_LABEL[p.type]||p.type)} · ${esc(CAI_FCLS[cls])}</span>`).join(""):'<span class="muted">yok</span>'}</div>`;
+return `<div class="note"><b>${title}</b> <small>(${list.length})</small></div><div>${list.length?list.map(p=>`<span class="pill ${cls==="CONFIRMED"?(p.dir>0?"bull":p.dir<0?"bear":""):"pending"}" title="${esc(p.reason||"")}">${esc(p.label||PATTERN_LABEL[p.type]||p.type)} · ${esc(CAI_FCLS[cls])}</span>`).join(""):'<span class="muted">yok</span>'}</div>${caiFormChecks(list)}`;
 }
 function caiFormationsHtml(c){
 const F=caiFormations(c);

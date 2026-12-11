@@ -1,17 +1,28 @@
 // Candlestick chart → PNG, server side, no dependencies (node:zlib only).
-// Draws the last N closed candles, EMA 20/50/200 and volume, with price labels on the right axis.
+// Draws the last N closed candles, EMA 20/50/200 and volume, with price labels on the right axis, and a close-up
+// panel of the newest closed candles to the right of the axis.
 // Support/resistance and patterns found by the math engine are deliberately NOT drawn, so the Vision
 // model reads the raw chart and the two analyses stay independent.
 import { deflateSync } from "node:zlib";
 import { emaSeries, priceDecimals } from "../../public/js/engine.js";
 
-export const CHART_W = 1000;
+// Main chart (candles, EMA, volume, price axis) is MAIN_W wide; the close-up panel of the newest candles is
+// drawn to its right (ZOOM_W), so the main chart layout is unchanged.
+export const MAIN_W = 1000;
+export const ZOOM_W = 200;
+export const CHART_W = MAIN_W + ZOOM_W;
 export const CHART_H = 600;
 export const CHART_CANDLES = 120;
-// Version of the drawn image (stored with every Vision AI result). 2 = the newest closed candle is marked
-// (highlighted column, white triangle, empty space up to the price axis), so the model reads that candle and
-// not the one before it.
-export const CHART_VERSION = 2;
+// Version of the drawn image (stored with every Vision AI result).
+//   2 = the newest closed candle is marked (highlighted column, white triangle, empty space up to the price axis),
+//       so the model reads that candle and not the one before it.
+//   3 = (PR #21) candles are drawn over the EMA lines, so a line never covers a small body; a close-up panel on the
+//       right shows the last ZOOM_CANDLES candles on their own price scale, so the colour of a very small body
+//       (e.g. BTC 15m 2026-12-11 07:00 UTC: −0.037 %, 3 px in the main chart) is clearly visible.
+export const CHART_VERSION = 3;
+// Candles in the close-up panel (the newest closed candle is the rightmost one) and their minimum body height.
+export const ZOOM_CANDLES = 6;
+export const ZOOM_MIN_BODY_PX = 4;
 // Empty candle slots kept between the newest closed candle and the price axis.
 export const RIGHT_GAP_SLOTS = 3;
 
@@ -132,10 +143,15 @@ const niceStep = (range: number, target = 8) => {
 };
 const stepDecimals = (step: number) => Math.max(0, Math.min(8, Math.ceil(-Math.log10(step) - 1e-9)));
 
-export type ChartMeta = { candles: number; from: number; to: number; min: number; max: number; gridPrices: number[]; lastClose: number; width: number; height: number; version: number; lastX: number; markAbove: boolean };
+// `last` = OHLCV of the newest closed candle exactly as drawn (compared with Binance by the data check);
+// `zoom` = where the close-up panel is and where its newest candle is drawn.
+export type ChartLast = { openTime: number; closeTime: number; open: number; high: number; low: number; close: number; volume: number; dir: number };
+export type ChartZoom = { x0: number; x1: number; top: number; bottom: number; candles: number; lastX: number; bodyTop: number; bodyBottom: number; min: number; max: number };
+export type ChartMeta = { candles: number; from: number; to: number; min: number; max: number; gridPrices: number[]; lastClose: number; width: number; height: number; version: number; lastX: number; markAbove: boolean; plotR: number; last: ChartLast; zoom: ChartZoom };
 
 // `candles`: closed candles, oldest first (at least 200 recommended so EMA 200 is drawn).
 export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = CHART_H): { png: Buffer; meta: ChartMeta } {
+  const mainW = w - ZOOM_W;
   if (!Array.isArray(all) || all.length < 2) throw new Error("Grafik için mum yok");
   const closes = all.map((c) => c.close);
   const lines = { ema20: emaSeries(closes, 20), ema50: emaSeries(closes, 50), ema200: emaSeries(closes, 200) };
@@ -144,7 +160,7 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
   const cv = canvas(w, h, BG);
   const axisW = 92;
   const plotL = 8;
-  const plotR = w - axisW;
+  const plotR = mainW - axisW;
   const priceT = 12;
   const priceB = Math.round(h * 0.76);
   const volT = priceB + 14;
@@ -196,16 +212,7 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
     cv.rect(xc(i) - bodyW / 2, volB - vh, xc(i) + bodyW / 2 - 1, volB, col.map((v) => Math.round(v * 0.55)) as RGB);
   });
 
-  // Candles.
-  cs.forEach((c, i) => {
-    const col = c.close >= c.open ? UP : DOWN;
-    cv.line(xc(i), y(c.high), xc(i), y(c.low), col);
-    const top = y(Math.max(c.open, c.close));
-    const bot = y(Math.min(c.open, c.close));
-    cv.rect(xc(i) - bodyW / 2, top, xc(i) + bodyW / 2 - 1, Math.max(bot, top + 1), col);
-  });
-
-  // EMA lines.
+  // EMA lines, drawn before (under) the candles: a line never covers a candle body.
   for (const k of Object.keys(lines) as Array<keyof typeof lines>) {
     let prev: [number, number] | null = null;
     for (let i = 0; i < cs.length; i++) {
@@ -220,6 +227,15 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
     }
   }
 
+  // Candles.
+  cs.forEach((c, i) => {
+    const col = c.close >= c.open ? UP : DOWN;
+    cv.line(xc(i), y(c.high), xc(i), y(c.low), col);
+    const top = y(Math.max(c.open, c.close));
+    const bot = y(Math.min(c.open, c.close));
+    cv.rect(xc(i) - bodyW / 2, top, xc(i) + bodyW / 2 - 1, Math.max(bot, top + 1), col);
+  });
+
   // White triangle pointing at the newest closed candle: above its high, or below its low when there is no room.
   const markAbove = y(last.high) - 14 >= priceT;
   for (let r = 0; r < 6; r++) {
@@ -230,11 +246,79 @@ export function renderChartPng(all: any[], n = CHART_CANDLES, w = CHART_W, h = C
   // Last close marker on the axis, joined to the newest closed candle by a dashed line.
   const ly = y(last.close);
   for (let x = lastX + bodyW / 2 + 2; x < plotR; x += 6) cv.rect(x, ly, Math.min(x + 2, plotR - 1), ly, LAST_DASH);
-  cv.rect(plotR + 2, ly - 8, w - 2, ly + 8, last.close >= last.open ? UP : DOWN);
+  cv.rect(plotR + 2, ly - 8, mainW - 2, ly + 8, last.close >= last.open ? UP : DOWN);
   cv.text(plotR + 6, ly - 5, last.close.toFixed(Math.max(dec, priceDecimals(last.close))), BG, 2);
+
+  const zoom = drawZoom(cv, cs.slice(-ZOOM_CANDLES), mainW + 8, w - 8, priceT, priceB);
 
   return {
     png: encodePng(w, h, cv.px),
-    meta: { candles: cs.length, from: cs[0].openTime, to: last.closeTime, min, max, gridPrices, lastClose: last.close, width: w, height: h, version: CHART_VERSION, lastX: Math.round(lastX), markAbove },
+    meta: {
+      candles: cs.length,
+      from: cs[0].openTime,
+      to: last.closeTime,
+      min,
+      max,
+      gridPrices,
+      lastClose: last.close,
+      width: w,
+      height: h,
+      version: CHART_VERSION,
+      lastX: Math.round(lastX),
+      markAbove,
+      plotR,
+      last: { openTime: last.openTime, closeTime: last.closeTime, open: last.open, high: last.high, low: last.low, close: last.close, volume: last.volume, dir: Math.sign(last.close - last.open) },
+      zoom,
+    },
   };
+}
+
+// Close-up panel: the last candles (newest closed candle rightmost, highlighted and marked like in the main chart)
+// on their own price scale, framed and separate from the main chart. No EMA lines, no labels: only the candles, so
+// the colour of a small body cannot be hidden or confused. A body that is not exactly flat is at least
+// ZOOM_MIN_BODY_PX high; a doji (open = close) stays a thin line.
+function drawZoom(cv: ReturnType<typeof canvas>, zs: any[], x0: number, x1: number, top: number, bottom: number): ChartZoom {
+  cv.line(x0, top, x1, top, TEXT);
+  cv.line(x0, bottom, x1, bottom, TEXT);
+  cv.line(x0, top, x0, bottom, TEXT);
+  cv.line(x1, top, x1, bottom, TEXT);
+  let lo = Math.min(...zs.map((c) => c.low));
+  let hi = Math.max(...zs.map((c) => c.high));
+  const pad = (hi - lo) * 0.12 || hi * 0.001 || 1;
+  lo -= pad;
+  hi += pad;
+  const iT = top + 26;
+  const iB = bottom - 8;
+  const zy = (p: number) => iB - ((p - lo) / (hi - lo)) * (iB - iT);
+  const slot = (x1 - x0 - 8) / zs.length;
+  const zx = (k: number) => x0 + 4 + slot * (k + 0.5);
+  const bw = Math.max(3, Math.floor(slot * 0.6));
+  const lastX = zx(zs.length - 1);
+  cv.rect(lastX - slot / 2 + 1, top + 1, lastX + slot / 2 - 1, bottom - 1, LAST_BAND);
+  let bodyTop = 0;
+  let bodyBottom = 0;
+  zs.forEach((c, k) => {
+    const col = c.close >= c.open ? UP : DOWN;
+    const x = zx(k);
+    cv.line(x, zy(c.high), x, zy(c.low), col, 2);
+    let t = zy(Math.max(c.open, c.close));
+    let b = zy(Math.min(c.open, c.close));
+    if (c.close !== c.open && b - t < ZOOM_MIN_BODY_PX) {
+      const mid = (t + b) / 2;
+      t = mid - ZOOM_MIN_BODY_PX / 2;
+      b = mid + ZOOM_MIN_BODY_PX / 2;
+    }
+    cv.rect(x - bw / 2, t, x + bw / 2 - 1, Math.max(b, t + 1), col);
+    if (k === zs.length - 1) {
+      bodyTop = Math.round(t);
+      bodyBottom = Math.round(Math.max(b, t + 1));
+    }
+  });
+  // White triangle above the newest candle (room is kept at the top of the panel).
+  const last = zs[zs.length - 1];
+  for (let r = 0; r < 7; r++) {
+    const yy = zy(last.high) - 5 - r;
+    cv.rect(lastX - r, yy, lastX + r, yy, LAST_MARK);
+  }
+  return { x0, x1, top, bottom, candles: zs.length, lastX: Math.round(lastX), bodyTop, bodyBottom, min: lo, max: hi };
 }
