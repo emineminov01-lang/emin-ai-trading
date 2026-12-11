@@ -1,7 +1,9 @@
 // GET  /api/commentary — latest cached Turkish AI market commentary.
 // POST /api/commentary — generate commentary for the current 15-minute window (cached; daily cap).
 // The prompt is built only from server-side market data, never from visitor input. Analysis only.
-import { panelOnly } from "../lib/auth.mts";
+// Members with the "aiCommentary" feature (PRO, PREMIUM) and panel operators; a generation counts against the
+// member's daily AI limit and the site-wide daily cap (both atomic), and only one generation runs at a time.
+import { consumeAi, featureOnly, refundAi } from "../lib/membership.mts";
 import type { Config } from "@netlify/functions";
 import { GoogleGenAI } from "@google/genai";
 import {
@@ -16,7 +18,7 @@ import {
   whaleSignal,
 } from "../../public/js/engine.js";
 import { klines, tickers24h } from "../lib/binance.mts";
-import { dayKey, emptyState, readJSON, recentWhales, writeJSON, type CollectorState } from "../lib/store.mts";
+import { dayKey, emptyState, readJSON, recentWhales, updateJSON, withLock, writeJSON, type CollectorState } from "../lib/store.mts";
 
 // Cheapest capable model on AI Gateway ($0.25 / 1M input, $1.50 / 1M output tokens).
 const MODEL = "gemini-3.1-flash-lite";
@@ -90,7 +92,7 @@ async function buildContext(now: number) {
   return lines.join("\n");
 }
 
-export default panelOnly(async (req: Request) => {
+export default featureOnly("aiCommentary", async (req: Request, user) => {
   const now = Date.now();
   const latest = await readJSON<Commentary | null>("commentary/latest", null, true);
 
@@ -104,15 +106,29 @@ export default panelOnly(async (req: Request) => {
     return Response.json({ commentary: latest, cached: true, model: MODEL });
   }
 
-  const countKey = `commentary-count/${dayKey(now)}`;
-  const count = await readJSON<number>(countKey, 0, true);
-  if (count >= DAILY_LIMIT) {
-    return Response.json(
-      { commentary: latest, error: `Günlük AI yorum limiti (${DAILY_LIMIT}) doldu. Yarın tekrar deneyin.` },
-      { status: 429 },
-    );
+  const credit = await consumeAi(user, now);
+  if (!credit.ok) return Response.json({ commentary: latest, error: "Günlük AI kullanım limitiniz doldu." }, { status: 429 });
+  const run = await withLock("commentary", 60_000, () => generate(now, windowStart, latest));
+  if (!run.locked) {
+    await refundAi(user, now);
+    return Response.json({ commentary: latest, error: "AI yorumu şu anda oluşturuluyor; birkaç saniye sonra yenileyin." }, { status: 409 });
   }
-  await writeJSON(countKey, count + 1);
+  if (run.value.status !== 200 || run.value.cached) await refundAi(user, now);
+  const { status, ...body } = run.value;
+  return Response.json(body, { status });
+});
+
+async function generate(now: number, windowStart: number, latest: Commentary | null): Promise<Record<string, any> & { status: number }> {
+  // Another instance may have generated this window while this request waited for the lock.
+  const again = await readJSON<Commentary | null>("commentary/latest", null, true);
+  if (again && again.windowStart === windowStart) return { status: 200, commentary: again, cached: true, model: MODEL };
+  // Site-wide daily cap, counted atomically.
+  let allowed = false;
+  await updateJSON<number>(`commentary-count/${dayKey(now)}`, 0, (count) => {
+    allowed = (Number(count) || 0) < DAILY_LIMIT;
+    return allowed ? (Number(count) || 0) + 1 : undefined;
+  });
+  if (!allowed) return { status: 429, commentary: latest, error: `Günlük AI yorum limiti (${DAILY_LIMIT}) doldu. Yarın tekrar deneyin.` };
 
   try {
     const context = await buildContext(now);
@@ -126,11 +142,11 @@ export default panelOnly(async (req: Request) => {
     if (!text) throw new Error("Boş yanıt");
     const commentary: Commentary = { text, createdAt: now, windowStart, model: MODEL };
     await writeJSON("commentary/latest", commentary);
-    return Response.json({ commentary, cached: false, model: MODEL, usage: res.usageMetadata ?? null });
+    return { status: 200, commentary, cached: false, model: MODEL, usage: res.usageMetadata ?? null };
   } catch (e: any) {
     console.error("commentary failed:", e?.message ?? e);
-    return Response.json({ commentary: latest, error: "AI yorumu şu anda oluşturulamadı." }, { status: 502 });
+    return { status: 502, commentary: latest, error: "AI yorumu şu anda oluşturulamadı." };
   }
-});
+}
 
 export const config: Config = { path: "/api/commentary" };

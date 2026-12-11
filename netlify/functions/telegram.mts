@@ -1,6 +1,6 @@
 // POST /api/telegram/webhook — Telegram updates (commands). Public, but the secret token header is mandatory.
 // GET  /api/telegram/status  — bot status for the dashboard (signed-in panel users only; no secrets, no chat ids).
-// POST /api/telegram/send    — dashboard button (signed-in panel users only): send current BTC/ETH/XRP/SOL signals to TELEGRAM_CHAT_ID
+// POST /api/telegram/send    — dashboard button (signed-in panel users only): delivers only confirmed new signal cards still waiting for delivery
 //                              (server-built message, global 2-minute cooldown).
 // Analysis and notifications only: no order is ever placed.
 import type { Config } from "@netlify/functions";

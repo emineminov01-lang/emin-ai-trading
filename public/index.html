@@ -43,6 +43,7 @@ h3{font-size:16px;color:#e8f5ed;margin:0 0 6px}
 .chg{font-size:14px;font-weight:bold}
 
 .green{color:#39e879}
+.panel.locked>*:not(h2):not(.lock-note){display:none!important}
 
 .red{color:#ff6262}
 
@@ -179,6 +180,16 @@ header{position:relative}
 
 @media(max-width:600px){.auth-user{position:static;margin-top:10px}}
 
+/* PR: market coverage, checklist, system health, membership */
+.lang{position:absolute;top:18px;right:22px;padding:6px 8px;font-size:13px}
+.auth-user{right:120px}
+@media(max-width:600px){.lang{position:static;margin-top:10px}}
+details.chk{margin-top:8px;font-size:13px}
+details.chk summary{cursor:pointer;color:#c9d8ce}
+.chk td{padding:4px 6px;font-size:12px;white-space:normal}
+.st-PASS{color:#39e879}.st-FAIL{color:#ff6262}.st-WARN{color:#ffc857}.st-NA{color:#91a99a}
+.tag.warn{background:#3a2e10;color:#ffc857}
+.wrap td{white-space:normal}
 </style>
 
 </head>
@@ -191,15 +202,15 @@ header{position:relative}
 
 <p>Intelligent Market Analysis System</p>
 
-<span class="badge">YALNIZCA ANALİZ — EMİR GÖNDERİLMEZ</span>
+<span class="badge" data-i18n="badge.analysisOnly">YALNIZCA ANALİZ — EMİR GÖNDERİLMEZ</span>
 
 </header>
 
 <main>
 
-<div class="panel">
+<div class="panel" data-feature="markets">
 
-<h2>CANLI KRİPTO PİYASASI</h2>
+<h2 data-i18n="sec.market">CANLI KRİPTO PİYASASI</h2>
 
 <div class="coins">
 
@@ -217,9 +228,22 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-feature="markets" id="coverage">
 
-<h2>AI SİNYAL MERKEZİ</h2>
+<h2 data-i18n="sec.coverage">PİYASA KAPSAMI VE VERİ KAYNAKLARI</h2>
+
+<div class="note">Her piyasanın gerçek veri kaynağı, son fiyatı ve 15 dk / 1 saat son kapanan mumun gecikmesi canlı kontrol edilir. Altın, gümüş, Nasdaq 100 (QQQ) ve S&amp;P 500 (SPY) Binance TradFi vadeli kontratlarından gelir; EUR/USD için Binance'te vadeli kontrat yoktur, EUR/USDT spot paritesi yalnızca fiyat olarak gösterilir ve sinyal üretilmez. Veri alınamayan piyasada sahte fiyat gösterilmez.</div>
+
+<div class="scroll"><table class="compact wrap"><thead><tr><th>Piyasa</th><th>Kaynak</th><th class="num">Son fiyat</th><th>15 dk</th><th>1 saat</th><th>Sinyal</th></tr></thead>
+<tbody id="covRows"><tr><td colspan="6" class="muted">Kontrol ediliyor...</td></tr></tbody></table></div>
+
+<small id="covMeta" class="muted"></small>
+
+</div>
+
+<div class="panel" data-feature="signals">
+
+<h2 data-i18n="sec.signalCenter">AI SİNYAL MERKEZİ</h2>
 
 <div class="row">
 
@@ -243,9 +267,9 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-feature="signals">
 
-<h2>VADELİ SİNYALLER — BINANCE FUTURES</h2>
+<h2 data-i18n="sec.futures">VADELİ SİNYALLER — BINANCE FUTURES</h2>
 
 <div class="row">
 
@@ -269,6 +293,10 @@ header{position:relative}
 
 <div id="futStats" class="muted">Yükleniyor...</div>
 
+<h4>NET SONUÇ (KOMİSYON + KAYMA SONRASI) · LONG / SHORT · GÜVEN PUANI KALİBRASYONU</h4>
+
+<div id="futReport" class="muted">Yükleniyor...</div>
+
 <div class="scroll"><table class="compact">
 
 <thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">TP1 / TP2 / TP3</th><th>Sonuç</th><th class="num">R</th><th class="num">Fiyat %</th></tr></thead>
@@ -281,9 +309,9 @@ header{position:relative}
 
 </div>
 
-<div class="panel" id="chartAi">
+<div class="panel" data-feature="chartAi" id="chartAi">
 
-<h2>AI GRAFİK ANALİZİ</h2>
+<h2 data-i18n="sec.chartAi">AI GRAFİK ANALİZİ</h2>
 
 <div class="row">
 <label for="caiSymbol">Coin:</label>
@@ -310,9 +338,9 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-feature="whales">
 
-<h2>BALİNA TAKİBİ — CANLI BÜYÜK İŞLEMLER</h2>
+<h2 data-i18n="sec.whales">BALİNA TAKİBİ — CANLI BÜYÜK İŞLEMLER</h2>
 
 <div class="row">
 
@@ -342,9 +370,9 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-feature="whales">
 
-<h2>BALİNA BASKISI — 15 DAKİKA / 1 SAAT</h2>
+<h2 data-i18n="sec.pressure">BALİNA BASKISI — 15 DAKİKA / 1 SAAT</h2>
 
 <div class="scroll"><table class="compact">
 
@@ -358,9 +386,19 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-admin id="whaleData">
 
-<h2>AI PİYASA YORUMU</h2>
+<h2 data-i18n="sec.whaleData">BALİNA VERİ BÜTÜNLÜĞÜ VE YEDEKLEME</h2>
+
+<div class="note">Balina takibi BTC, ETH, XRP ve SOL için sürer; Telegram balina bildirimleri <b>KAPALI</b>. Tamamlanan her gün yedeklenir, canlı dosya yalnızca yedeği doğrulandıktan sonra silinir; yinelenen emirler emir anahtarıyla engellenir. API kesintileri başlangıç–bitiş zamanıyla kaydedilir, toplayıcı kaldığı emir numarasından devam eder. Geçmiş veriyi geri yükleme kapalıdır ve ayrı onay gerektirir.</div>
+
+<div id="whaleIntegrity" class="muted">Yükleniyor...</div>
+
+</div>
+
+<div class="panel" data-feature="aiCommentary">
+
+<h2 data-i18n="sec.commentary">AI PİYASA YORUMU</h2>
 
 <div class="row">
 
@@ -376,9 +414,9 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-feature="performance">
 
-<h2>SİNYAL PERFORMANSI</h2>
+<h2 data-i18n="sec.performance">SİNYAL PERFORMANSI</h2>
 
 <div id="perfStats" class="muted">Sinyal geçmişi yükleniyor...</div>
 
@@ -394,13 +432,13 @@ header{position:relative}
 
 </div>
 
-<div class="panel">
+<div class="panel" data-admin>
 
-<h2>TELEGRAM BİLDİRİMLERİ</h2>
+<h2 data-i18n="sec.telegram">TELEGRAM BİLDİRİMLERİ</h2>
 
 <div class="row">
 
-<button id="tgBtn">SİNYALLERİ TELEGRAM'A GÖNDER</button>
+<button id="tgBtn">BEKLEYEN YENİ SİNYALİ GÖNDER</button>
 
 <a id="tgLink" class="tag neutral" href="https://t.me/EminAITrading2026Bot" target="_blank" rel="noopener">@EminAITrading2026Bot</a>
 
@@ -410,13 +448,13 @@ header{position:relative}
 
 <table class="compact kv" style="margin-top:10px"><tbody id="tgStatus"><tr><td class="muted">Bot durumu yükleniyor...</td></tr></tbody></table>
 
-<div class="note">BTC, ETH, XRP ve SOL için 15 dk ve 1 saat LONG / SHORT / BEKLE sinyalleri Telegram'a gönderilir. Sunucu her 5 dakikada yeni Binance Futures LONG/SHORT sinyallerini (giriş, TP1–TP3, stop, R/K, neden, geçerlilik) ve hedef/stop sonuçlarını, her saat kapanışında vadeli özeti bildirir. Balina bildirimleri Telegram'a gönderilmez; balina takibi ve analizleri bu panelde görünmeye devam eder. Aynı sinyal tekrar gönderilmez. Yalnızca bildirim — otomatik işlem açılmaz.</div>
+<div class="note">Düğme yalnızca <b>onaylanmış ve henüz teslim edilemeyen yeni sinyal kartlarını</b> gönderir (ör. Telegram geçici hata verdiyse). Bekleyen kart yoksa hiçbir mesaj gönderilmez; genel özet, rapor veya durum mesajı gönderilmez. 8 piyasa için 15 dk ve 1 saat vadeli sinyaller izlenir. Telegram'a <b>yalnızca yeni sinyal</b> gönderilir (giriş, TP1–TP3, stop, R/R, güven seviyesi, TRENDE TERS / ZAYIF etiketi). Hedef ve stop sonuçları aynı mesaj düzenlenerek gösterilir; özet, teknik rapor ve sistem durumu Telegram'a gönderilmez. Balina bildirimleri Telegram'a gönderilmez; balina takibi ve analizleri bu panelde görünmeye devam eder. Aynı sinyal tekrar gönderilmez. Yalnızca bildirim — otomatik işlem açılmaz.</div>
 
 </div>
 
-<div class="panel">
+<div class="panel" data-admin>
 
-<h2>BITVAVO HESAP BAĞLANTISI</h2>
+<h2 data-i18n="sec.bitvavo">BITVAVO HESAP BAĞLANTISI</h2>
 
 <div class="row">
 
@@ -434,9 +472,46 @@ header{position:relative}
 
 </div>
 
+<div class="panel" data-admin id="system">
+
+<h2 data-i18n="sec.system">SİSTEM SAĞLIĞI, VERİ GECİKMELERİ VE HATA KAYITLARI</h2>
+
+<div class="row"><button id="sysBtn">YENİLE</button><small id="sysMeta"></small></div>
+
+<div id="sysSafety"></div>
+
+<h4>ZAMANLANMIŞ GÖREVLER</h4>
+<div class="scroll"><table class="compact wrap"><thead><tr><th>Görev</th><th>Durum</th><th>Son çalışma</th></tr></thead><tbody id="sysJobs"><tr><td colspan="3" class="muted">Yükleniyor...</td></tr></tbody></table></div>
+
+<h4>VERİ KAYNAKLARI VE GECİKMELER (VADELİ TARAMA)</h4>
+<div class="scroll"><table class="compact wrap"><thead><tr><th>Piyasa</th><th>15 dk</th><th>1 saat</th></tr></thead><tbody id="sysSources"></tbody></table></div>
+
+<h4>KULLANIM VE MALİYET (SON 7 GÜN)</h4>
+<div class="scroll"><table class="compact"><thead><tr><th>Gün</th><th class="num">Zamanlanmış çalışma</th><th class="num">İşlem süresi (sn)</th><th class="num">Görsel AI</th><th class="num">AI yorum</th></tr></thead><tbody id="sysUsage"></tbody></table></div>
+<div class="note" id="sysUsageNote"></div>
+
+<h4>HATA KAYITLARI (SON 2 GÜN)</h4>
+<div class="scroll"><table class="compact wrap"><thead><tr><th>Zaman</th><th>Bileşen</th><th>Mesaj</th></tr></thead><tbody id="sysErrors"></tbody></table></div>
+
+</div>
+
+<div class="panel" data-admin id="membership">
+
+<h2 data-i18n="sec.membership">ÜYELİK VE YÖNETİCİ PANELİ</h2>
+
+<div class="note">FREE, PRO ve PREMIUM paket altyapısı hazırdır: üye kaydı ve güvenli giriş (Netlify Identity), paket rolüne göre özellik erişimi ve günlük AI kullanım limiti sunucuda uygulanır. <b>Ödeme altyapısı hazırlık aşamasındadır; hiçbir ücret tahsil edilmez.</b> Paketler şimdilik yalnızca yönetici tarafından atanır. İlk pazar Hollanda (EUR, KDV %21), dil altyapısı Türkçe / English / Nederlands.</div>
+
+<div class="scroll"><table class="compact wrap"><thead><tr><th>Özellik</th><th>FREE</th><th>PRO</th><th>PREMIUM</th></tr></thead><tbody id="planRows"></tbody></table></div>
+
+<h4>ÜYELER</h4>
+<div class="scroll"><table class="compact wrap"><thead><tr><th>E-posta</th><th>Kayıt</th><th>Onay</th><th>Paket</th></tr></thead><tbody id="memberRows"><tr><td colspan="4" class="muted">Yükleniyor...</td></tr></tbody></table></div>
+<small id="memberMeta" class="muted"></small>
+
+</div>
+
 <div class="panel">
 
-<h2>İŞLEM RİSK YÖNETİMİ</h2>
+<h2 data-i18n="sec.risk">İŞLEM RİSK YÖNETİMİ</h2>
 
 <table>
 
@@ -450,6 +525,9 @@ header{position:relative}
 
 <tr><td>Bitvavo API</td><td class="green">Yalnızca okuma — alım-satım ve para çekme KAPALI</td></tr>
 
+<tr><td>Para çekme</td><td class="green">KAPALI (WITHDRAWALS_ENABLED = false)</td></tr>
+<tr><td>Ödeme tahsilatı</td><td class="green">KAPALI — hazırlık aşamasında</td></tr>
+<tr><td>Telegram balina bildirimi</td><td class="green">KAPALI</td></tr>
 <tr><td>Risk kontrolü</td><td>Stop Loss / Take Profit</td></tr>
 
 <tr><td>Stop yöntemi</td><td>15 mum swing ± 0,5 ATR (1–3 ATR arası)</td></tr>
@@ -460,7 +538,7 @@ header{position:relative}
 
 <div class="panel">
 
-<h2>ANALİZ GÖSTERGELERİ</h2>
+<h2 data-i18n="sec.indicators">ANALİZ GÖSTERGELERİ</h2>
 
 <div class="scroll"><table>
 
@@ -494,14 +572,37 @@ groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
 fmtPrice, fmtUsd, SPOT_STATUS_LABEL
 } from "./js/engine.js";
 
-import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL } from "./js/futures.js";
+import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL, FUTURES_SYMBOLS, realRiskReward } from "./js/futures.js";
+
+import { marketTitle } from "./js/markets.js";
+
+import { CHECK_STATUS_TR, GRADE_TR } from "./js/signal-quality.js";
+
+import { FEATURES, PLANS, PLAN_ORDER } from "./js/plans.js";
+
+import { installLanguagePicker } from "./js/i18n.js";
 
 import { PATTERN_LABEL, TREND_TR, STATUS_TR as CAI_STATUS } from "./js/chart-patterns.js";
 
 import { ensureSignedIn } from "./js/auth.js";
 
-// Nothing below runs (no data is requested) until a panel user is signed in.
-await ensureSignedIn();
+installLanguagePicker();
+
+// Nothing below runs (no data is requested) until a panel user or a PRO / PREMIUM member is signed in.
+const ME=await ensureSignedIn();
+// Sections follow the member's plan. This only hides what the plan does not include: the server checks the plan
+// again on every request (403 "plan"), so hiding is never the protection itself.
+const ADMIN=!!ME?.panelAccess;
+const FEATS=new Set(ME?.features||[]);
+const can=f=>ADMIN||FEATS.has(f);
+const PLAN_NAME={PRO:"PRO",PREMIUM:"PREMIUM"};
+document.querySelectorAll("[data-admin]").forEach(p=>{if(!ADMIN)p.hidden=true});
+document.querySelectorAll("[data-feature]").forEach(p=>{
+if(can(p.dataset.feature))return;
+p.classList.add("locked");
+const need=ME?.locked?.[p.dataset.feature]??"PREMIUM";
+p.querySelector("h2")?.insertAdjacentHTML("afterend",`<div class="note warn lock-note">Bu bölüm <b>${PLAN_NAME[need]??need}</b> paketinde. Paketiniz: <b>${ME?.plan??"FREE"}</b>. Ödeme altyapısı hazırlık aşamasında; paketler şimdilik yönetici tarafından atanır.</div>`);
+});
 
 const symbols=SYMBOLS;
 
@@ -940,7 +1041,8 @@ $("tgStatus").innerHTML=
 `<tr><td>Bot bağlantısı</td><td>${tokenCell}</td></tr>`+
 `<tr><td>Bildirim sohbeti</td><td>${yesNo(j.chatConfigured,"Tanımlı","Tanımlı değil")}</td></tr>`+
 `<tr><td>Komutlar (webhook)</td><td>${yesNo(j.webhookActive,"Aktif","Yayındaki sürümün ilk taramasında etkinleşir")}</td></tr>`+
-`<tr><td>Son otomatik bildirim</td><td>${j.lastNotifyAt?dateTR(j.lastNotifyAt):"—"}</td></tr>`;
+`<tr><td>Son otomatik bildirim</td><td>${j.lastNotifyAt?dateTR(j.lastNotifyAt):"—"}</td></tr>`+
+`<tr><td>Teslim bekleyen yeni sinyal</td><td>${j.pendingNew?`<span class="warn">${j.pendingNew} kart — otomatik yeniden denenir</span>`:"Yok"}</td></tr>`;
 }catch(e){
 $("tgStatus").innerHTML=`<tr><td class="muted">Telegram durumu bu ortamda kullanılamıyor.</td></tr>`;
 }
@@ -953,7 +1055,7 @@ $("tgMeta").textContent="Gönderiliyor...";
 try{
 const r=await fetch("/api/telegram/send",{method:"POST"});
 const j=await r.json().catch(()=>({}));
-$("tgMeta").textContent=j.ok?`Gönderildi: ${timeTR(j.sentAt)}`:(j.error||"Gönderilemedi.");
+$("tgMeta").textContent=j.ok?(j.message||`Gönderildi: ${timeTR(j.sentAt)}`):(j.error||"Gönderilemedi.");
 }catch(e){
 $("tgMeta").textContent="Gönderilemedi.";
 }finally{btn.disabled=false;loadTelegram()}
@@ -1008,24 +1110,44 @@ const rCls=r=>r>0?"green":r<0?"red":"";
 
 function futLevels(s,x,stop){
 const hit=i=>x.hits&&x.hits[i]?' <span class="hit">✓</span>':"";
+// Real R/R of the rounded prices, net of fees + slippage (gross in brackets).
+const rr=realRiskReward(x);
+const rrc=i=>rr?`net ${fmtRR(rr.net[i])} · brüt ${fmtRR(rr.gross[i])}`:`R/K ${fmtRR(x.rr?.[i])}`;
 return `<table class="compact">
 <tr><td>Giriş</td><td class="num"><b>${fmtFut(s,x.entry)}</b></td></tr>
-<tr><td>TP1 <small>(R/K ${fmtRR(x.rr[0])})</small></td><td class="num">${fmtFut(s,x.tp1)}${hit(0)}</td></tr>
-<tr><td>TP2 <small>(R/K ${fmtRR(x.rr[1])})</small></td><td class="num">${fmtFut(s,x.tp2)}${hit(1)}</td></tr>
-<tr><td>TP3 <small>(R/K ${fmtRR(x.rr[2])})</small></td><td class="num">${fmtFut(s,x.tp3)}${hit(2)}</td></tr>
+<tr><td>TP1 <small>(${rrc(0)})</small></td><td class="num">${fmtFut(s,x.tp1)}${hit(0)}</td></tr>
+<tr><td>TP2 <small>(${rrc(1)})</small></td><td class="num">${fmtFut(s,x.tp2)}${hit(1)}</td></tr>
+<tr><td>TP3 <small>(${rrc(2)})</small></td><td class="num">${fmtFut(s,x.tp3)}${hit(2)}</td></tr>
 <tr><td>${stopKind(x,stop??x.sl)==="profit"?"Kâr koruma stopu":"Stop Loss"}</td><td class="num ${stopKind(x,stop??x.sl)==="profit"?"green":"red"}">${fmtFut(s,stop??x.sl)}${{breakeven:' <small>(TP1 sonrası girişe çekildi)</small>',profit:' <small>(TP2 sonrası TP1\'e çekildi)</small>'}[stopKind(x,stop??x.sl)]??""}</td></tr>
 <tr><td>Risk</td><td class="num">${fmtFut(s,x.risk)} · %${x.riskPct.toFixed(2)}</td></tr>
+${rr?`<tr><td>Maliyet</td><td class="num">%${rr.costPct.toFixed(2)} · ${rr.costR.toFixed(2)}R <small>(stopta net ${rr.stopNetR.toFixed(2)}R)</small></td></tr>`:""}
 </table>`;
 }
 
+// Checklist and quality score of a signal (or of a candidate that failed the checklist → BEKLE).
+function qualityBlock(q,x){
+if(!q)return "";
+const labels=[];
+if(q.againstTrend)labels.push(`<span class="tag warn">⚠️ TRENDE TERS${q.higherTf?` (${esc(q.higherTf)})`:""}</span>`);
+if(q.weak)labels.push('<span class="tag warn">ZAYIF</span>');
+const conf=x?.confidence;
+const netTxt=conf&&Number.isFinite(conf.avgNetR)?` · ort. net ${rTxt(conf.avgNetR)}`:"";
+const hist=conf?(conf.reliable&&conf.winRate!==null?`Bu seviyedeki kapanmış sinyaller: %${Math.round(conf.winRate*100)} başarı${netTxt} (${conf.n})`:`Gerçek sonuç verisi az (${conf.n} kapanan${netTxt})`)+(Number.isFinite(conf.avgNetR)&&conf.avgNetR<0?' <b class="red">— bu seviye şu ana kadar net zararda</b>':""):"";
+return `<details class="chk"${q.ok?"":" open"}><summary>Kontrol listesi · Güven ${q.score}/100 ${GRADE_TR[q.grade]??""} ${labels.join(" ")}${q.ok?"":' · <b class="red">BEKLE</b>'}</summary>
+<table class="compact chk">${q.checks.map(c=>`<tr><td>${esc(c.label)}${c.hard?"":" <small class=\"muted\">(uyarı)</small>"}</td><td class="st-${c.status}">${CHECK_STATUS_TR[c.status]??c.status}</td><td>${esc(c.detail)}</td></tr>`).join("")}</table>
+${hist?`<div class="note">${hist}</div>`:""}${q.patterns?.length?`<div class="note">Onaylı formasyonlar: ${q.patterns.map(p=>esc(p.label)).join(", ")}</div>`:""}
+</details>`;
+}
+
 function futCard(s,tf,latest,open,price,mode){
-const head=`<h3>${s} / USDT <small>· ${tf==="15m"?"15 dk":"1 saat"}</small></h3>`;
+const head=`<h3>${esc(marketTitle(s))} <small>· ${tf==="15m"?"15 dk":"1 saat"}</small></h3>`;
 const reasons=list=>list&&list.length?`<ul class="reasons">${list.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>`:"";
 if(open){
 const live=openR(open,price);
 return `<div class="card">${head}
 <div class="signal ${open.dir==="LONG"?"green":"red"}">${open.dir} <small>· AKTİF</small></div>
 ${futLevels(s,open,open.stop)}
+${qualityBlock(open.quality,open)}
 ${reasons(open.reasons)}
 <div class="note">Sinyal: ${dateTR(open.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(open.validUntil)}'e kadar)${live!==null&&Number.isFinite(live)?` · Anlık: <span class="${rCls(live)}">${rTxt(live)}</span>`:""}</div>
 </div>`;
@@ -1037,6 +1159,7 @@ const x=latest.signal;
 return `<div class="card">${head}
 <div class="signal ${x.dir==="LONG"?"green":"red"}">${x.dir}</div>
 ${futLevels(s,x)}
+${qualityBlock(x.quality,x)}
 ${reasons(x.reasons)}
 <div class="note">Sinyal: ${dateTR(x.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(x.validUntil)}'e kadar)${mode==="live"?" · canlı hesap (sunucu taraması henüz kaydetmedi)":""}</div>
 </div>`;
@@ -1045,6 +1168,7 @@ const a=latest.analysis;
 return `<div class="card">${head}
 <div class="signal">BEKLE</div>
 ${reasons(latest.reasons)}
+${qualityBlock(latest.quality)}
 ${a?`<div class="note">Son kapanış ${fmtFut(s,a.close)} · RSI ${a.rsi.toFixed(1)} · ATR ${fmtFut(s,a.atr)} · mum ${dateTR(a.candleCloseTime+1)}</div>`:""}
 </div>`;
 }
@@ -1067,7 +1191,29 @@ function futCoinTable(m){
 if(!m)return "";
 const cell=x=>!x?"—":x.closed?`${x.closed} kapanan · %${(x.winRate*100).toFixed(0)} · ort. <span class="${rCls(x.avgR)}">${rTxt(x.avgR)}</span>${x.open?` · ${x.open} açık`:""}`:(x.open?`${x.open} açık · kapanan yok`:"—");
 return `<div class="note"><b>Coin bazında (yalnızca kapanan sinyaller)</b></div><div class="scroll"><table class="compact"><thead><tr><th>Coin</th><th>15 dakika</th><th>1 saat</th></tr></thead><tbody>
-${symbols.map(s=>`<tr><td><b>${s}</b></td><td>${cell(m[s+"-15m"])}</td><td>${cell(m[s+"-1h"])}</td></tr>`).join("")}</tbody></table></div>`;
+${FUTURES_SYMBOLS.map(s=>`<tr><td><b>${esc(marketTitle(s))}</b></td><td>${cell(m[s+"-15m"])}</td><td>${cell(m[s+"-1h"])}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+// Net results after fees and slippage, LONG / SHORT apart, and the score → real-result calibration.
+// Negative results are shown first and never hidden: the strategy is not presented as profitable.
+function perfWarning(rep){
+const o=rep?.overall;
+if(!o||!o.netClosed)return '<div class="note warn">Henüz kapanmış sinyal yok: stratejinin kârlı olduğu gösterilmemiştir. Geçmiş testte (8 piyasa, 15 dk) maliyet sonrası ortalama sonuç negatifti.</div>';
+if(o.avgNetR<0)return `<div class="note warn"><b>Uyarı: strateji şu ana kadar maliyet sonrası ZARARDA</b> — ${o.netClosed} kapanan sinyal, ortalama net ${rTxt(o.avgNetR)}, toplam net ${rTxt(o.sumNetR)}. Sinyaller kârlı bir sistem olarak sunulmaz; yalnızca analiz amaçlıdır.</div>`;
+return `<div class="note">Ortalama net ${rTxt(o.avgNetR)} (${o.netClosed} kapanan).${o.netClosed<50?" Örnek sayısı az; bu sonuç kârlılık kanıtı değildir.":" Geçmiş sonuç gelecekteki sonucu garanti etmez."}</div>`;
+}
+
+function futReport(rep,cal){
+if(!rep)return '<span class="muted">Rapor yok.</span>';
+const pct=v=>v===null||v===undefined?"—":"%"+(v*100).toFixed(0);
+const row=(name,x)=>`<tr><td>${name}</td><td class="num">${x.closed}</td><td class="num">${x.open}</td><td class="num">${pct(x.winRate)}</td><td class="num">${pct(x.netWinRate)}</td><td class="num ${rCls(x.avgR)}">${rTxt(x.avgR)}</td><td class="num ${rCls(x.avgNetR)}">${rTxt(x.avgNetR)}</td><td class="num ${rCls(x.sumNetR)}">${rTxt(x.netClosed?x.sumNetR:null)}</td><td class="num">${x.tp1} / ${x.tp2} / ${x.tp3}</td><td class="num">${x.stops}</td></tr>`;
+const rows=[["Genel",rep.overall],["15 dakika",rep.byTf["15m"]],["1 saat",rep.byTf["1h"]],["LONG",rep.byDir.LONG],["SHORT",rep.byDir.SHORT],["LONG · 15 dk",rep.byDirTf["LONG-15m"]],["LONG · 1 saat",rep.byDirTf["LONG-1h"]],["SHORT · 15 dk",rep.byDirTf["SHORT-15m"]],["SHORT · 1 saat",rep.byDirTf["SHORT-1h"]]];
+const mk=Object.entries(rep.bySymbol).filter(([,x])=>x.total).map(([k,x])=>[esc(marketTitle(k)),x]);
+const calRows=cal?["WEAK","MEDIUM","STRONG"].map(b=>`<tr><td>${GRADE_TR[b]} <small>(${b==="WEAK"?"0–49":b==="MEDIUM"?"50–69":"70–100"})</small></td><td class="num">${cal[b].n}</td><td class="num">${pct(cal[b].winRate)}</td><td class="num ${rCls(cal[b].avgR)}">${rTxt(cal[b].avgR)}</td><td class="num ${rCls(cal[b].avgNetR)}">${rTxt(cal[b].avgNetR)}</td><td>${cal[b].reliable?"yeterli örnek":"örnek az (&lt; 20)"}</td></tr>`).join(""):"";
+return `${perfWarning(rep)}<div class="scroll"><table class="compact"><thead><tr><th></th><th class="num">Kapanan</th><th class="num">Açık</th><th class="num">Başarı</th><th class="num">Net başarı</th><th class="num">Ort. R</th><th class="num">Ort. net R</th><th class="num">Toplam net R</th><th class="num">TP1/TP2/TP3</th><th class="num">Stop</th></tr></thead><tbody>${[...rows,...mk].map(([n,x])=>row(n,x)).join("")}</tbody></table></div>
+<div class="note">Maliyet: işlem başına giriş+çıkış komisyonu %${rep.costs.feePct}×2 ve kayma %${rep.costs.slippagePct}×2 (fiyatın yüzdesi, R'ye çevrilir). Açık sinyaller hiçbir oranda sayılmaz. Net başarı = maliyet sonrası R &gt; 0.</div>
+<div class="scroll"><table class="compact"><thead><tr><th>Güven puanı</th><th class="num">Kapanan</th><th class="num">Gerçek başarı</th><th class="num">Ort. R</th><th class="num">Ort. net R</th><th>Güvenilirlik</th></tr></thead><tbody>${calRows}</tbody></table></div>
+<div class="note">Güven puanı tahminidir; bu tablo puanın gerçek sonuçlarla ilişkisini gösterir (yalnızca kontrol listesiyle kaydedilmiş, kapanmış sinyaller).</div>`;
 }
 
 async function loadFutures(){
@@ -1080,7 +1226,7 @@ $("futDot").className="dot "+(src.ok?"on":"off");
 const when=j.mode==="stored"?`son sunucu taraması ${dateTR(j.lastRun)}`:"canlı hesaplandı (sunucu taraması yayındaki sürümde 5 dakikada bir çalışır)";
 $("futSource").textContent=src.name?`${src.name} · ${when}${src.ok?"":" · bazı veriler alınamadı"}`:"Binance Futures verisine ulaşılamadı — sinyal üretilmiyor";
 for(const tf of ["15m","1h"]){
-$("fut-"+tf).innerHTML=symbols.map(s=>{
+$("fut-"+tf).innerHTML=FUTURES_SYMBOLS.map(s=>{
 const key=s+"-"+tf;
 const open=(j.open||[]).find(x=>x.symbol===s&&x.tf===tf);
 return futCard(s,tf,j.latest?.[key],open,j.prices?.[s]?.price,j.mode);
@@ -1090,6 +1236,7 @@ const st=j.stats;
 $("futStats").innerHTML=st.overall.total?
 futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf)+auditNote(j.audit):
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
+$("futReport").innerHTML=futReport(j.report,j.calibration);
 $("futRows").innerHTML=(j.history||[]).slice(0,50).map(x=>`<tr>
 <td>${dateTR(x.time)}</td><td>${x.symbol}</td><td>${x.tf}</td>
 <td><span class="tag ${x.dir==="LONG"?"buy":"sell"}">${x.dir}</span></td>
@@ -1657,6 +1804,96 @@ $("whaleFilter").addEventListener("change",renderWhales);
 
 $("aiBtn").addEventListener("click",generateCommentary);
 
+// ---------- Market coverage, system health, membership (server computed) ----------
+
+const agoTxt=ms=>ms===null||ms===undefined?"—":ms<60000?`${Math.round(ms/1000)} sn`:ms<3600000?`${Math.round(ms/60000)} dk`:`${(ms/3600000).toFixed(1)} sa`;
+const stCls=st=>st==="CURRENT"?"green":st==="DELAYED"?"":"red";
+const delayCell=x=>x?`<span class="${stCls(x.state)}">${esc(x.label)}</span> <small>· ${agoTxt(x.delayMs)}${x.behind?` · ${x.behind} mum geride`:""}</small>`:"—";
+
+async function loadMarkets(){
+try{
+const r=await fetch("/api/markets",{cache:"no-store"});
+if(!r.ok)throw Error();
+const j=await r.json();
+$("covRows").innerHTML=j.markets.map(m=>`<tr>
+<td><b>${esc(m.label)}</b>${m.note?`<br><small class="muted">${esc(m.note)}</small>`:""}</td>
+<td>${esc(m.source)}${m.state==="DOWN"?`<br><small class="red">${esc(m.error||"")}</small>`:""}</td>
+<td class="num">${m.price?fmtFut(m.id,m.price):'<span class="red">veri yok</span>'}</td>
+<td>${delayCell(m.tfs?.["15m"])}</td><td>${delayCell(m.tfs?.["1h"])}</td>
+<td>${m.signals?'<span class="tag buy">AÇIK</span>':'<span class="tag neutral">YOK</span>'}</td></tr>`).join("");
+$("covMeta").textContent=`Kontrol: ${dateTR(j.checkedAt)}${j.cached?" (30 sn önbellek)":""}`;
+}catch(e){$("covRows").innerHTML='<tr><td colspan="6" class="red">Piyasa kontrolü yapılamadı.</td></tr>'}
+}
+
+function renderWhaleIntegrity(w){
+if(!w){$("whaleIntegrity").innerHTML='<span class="red">Balina bütünlük raporu okunamadı.</span>';return}
+const rel=Object.entries(w.reliability||{}).map(([s,x])=>`<tr><td><b>${s}</b></td><td class="${w.sources?.[s]?.ok?"green":"red"}">${w.sources?.[s]?.ok?"ÇALIŞIYOR":w.sources?.[s]?"KESİNTİ":"—"}</td><td class="num">${x.rate===null?"—":"%"+(x.rate*100).toFixed(1)}</td><td class="num">${x.ok} / ${x.fail}</td><td>${w.sources?.[s]?.lastOk?dateTR(w.sources[s].lastOk):"—"}</td></tr>`).join("");
+const outs=(w.recentOutages||[]).slice(0,10).map(o=>`<tr><td>${o.s}</td><td>${o.kind==="API"?"API kesintisi":"gecikme atlandı"}</td><td>${dateTR(o.from)}</td><td>${o.to?dateTR(o.to):'<span class="red">sürüyor</span>'}</td><td class="num">${o.minutes??"—"}</td></tr>`).join("");
+$("whaleIntegrity").innerHTML=`<div class="stats">
+${statBox("Kapsam başlangıcı",w.coverageFrom?dateTR(w.coverageFrom):"—")}
+${statBox("Yedeklenen gün",`${w.backups} / ${w.liveDays??"—"}`,(w.notBackedUp||[]).length?"red":"green")}
+${statBox("Eksik gün",w.missingDays.length,w.missingDays.length?"red":"green")}
+${statBox("Açık kesinti",w.openOutages.length,w.openOutages.length?"red":"green")}
+${statBox("Borsa giriş / çıkış",esc(w.exchangeFlow?.status||"—"),"red")}
+${statBox("Geri yükleme",w.restore?.enabled?"AÇIK":"KAPALI (onay gerekir)","green")}
+</div>
+<div class="note">${esc(w.exchangeFlow?.reason||"")}</div>
+${w.storage?`<div class="note warn">Yedek deposu: <b>${esc(w.storage.backup)}</b> (ayrı depo${w.storage.offSite?"":", site dışı değil"}). ${esc(w.storage.note)} <a href="/api/system/whale-backup" target="_blank" rel="noopener">Yedek listesi</a>${w.lastBackupAt?` · son yedek ${dateTR(w.lastBackupAt)}`:""}</div>`:""}
+${(w.notBackedUp||[]).length?`<div class="note warn">Henüz yedeklenmemiş günler (sonraki çalışmalarda yedeklenir): ${w.notBackedUp.join(", ")}</div>`:""}
+${w.missingDays.length?`<div class="note warn">Verisi olmayan günler: ${w.missingDays.join(", ")}</div>`:""}
+<div class="scroll"><table class="compact"><thead><tr><th>Coin</th><th>Kaynak</th><th class="num">Güvenilirlik</th><th class="num">Başarılı / hatalı çalışma</th><th>Son başarılı</th></tr></thead><tbody>${rel}</tbody></table></div>
+${outs?`<div class="scroll"><table class="compact"><thead><tr><th>Coin</th><th>Tür</th><th>Başlangıç</th><th>Bitiş</th><th class="num">Dakika</th></tr></thead><tbody>${outs}</tbody></table></div>`:'<div class="note">Kayıtlı kesinti yok.</div>'}`;
+}
+
+async function loadSystem(){
+try{
+const r=await fetch("/api/system",{cache:"no-store"});
+if(!r.ok)throw Error();
+const j=await r.json();
+const sf=j.safety;
+const flag=(n,v,good=false)=>`<span class="tag ${v===good?"buy":"sell"}">${n} = ${v}</span>`;
+$("sysSafety").innerHTML=`<div class="row">${flag("TRADING_ENABLED",sf.TRADING_ENABLED)} ${flag("WITHDRAWALS_ENABLED",sf.WITHDRAWALS_ENABLED)} ${flag("TELEGRAM BALİNA",sf.WHALE_TELEGRAM_ALERTS_ENABLED)} ${flag("BALİNA GERİ YÜKLEME",sf.WHALE_RESTORE_ENABLED)} ${flag("ÖDEME",sf.PAYMENTS_ENABLED)}</div>
+<div class="note">Telegram'a giden: yalnızca yeni sinyal${sf.pushPolicy.editUpdates?" + aynı mesajın güncellenmesi":""}. Özet: ${sf.pushPolicy.summaries?"açık":"kapalı"} · sistem durumu: ${sf.pushPolicy.systemStatus?"açık":"kapalı"} · balina: ${sf.pushPolicy.whales?"açık":"kapalı"}.</div>`;
+$("sysJobs").innerHTML=j.jobs.map(x=>`<tr><td>${esc(x.name)}</td><td class="${x.ok?"green":"red"}">${x.status}</td><td>${x.lastRun?`${dateTR(x.lastRun)} <small>(${agoTxt(x.ageMs)} önce)</small>`:"—"}</td></tr>`).join("");
+$("sysSources").innerHTML=j.sources.map(x=>`<tr><td><b>${esc(x.label)}</b><br><small class="muted">${esc(x.source)}</small></td><td>${delayCell(x.tfs["15m"])}</td><td>${delayCell(x.tfs["1h"])}</td></tr>`).join("");
+$("sysUsage").innerHTML=(j.usage?.days||[]).map(d=>`<tr><td>${d.day}</td><td class="num">${d.scheduledRuns}</td><td class="num">${d.computeSeconds}</td><td class="num">${d.geminiVision}</td><td class="num">${d.geminiCommentary}</td></tr>`).join("");
+$("sysUsageNote").textContent=`Beklenen zamanlanmış çalışma: günde ${j.usage?.expectedScheduledPerDay?.collect??288} (5 dk) + ${j.usage?.expectedScheduledPerDay?.["chart-ai-collect"]??96} (15 dk). ${j.usage?.note??""}`;
+$("sysErrors").innerHTML=j.errors.length?j.errors.slice(0,40).map(e=>`<tr><td>${e.at?dateTR(e.at):"—"}</td><td>${esc(e.component)}</td><td>${esc(e.message)}</td></tr>`).join(""):'<tr><td colspan="3" class="green">Kayıtlı hata yok.</td></tr>';
+$("sysMeta").textContent=`Güncellendi: ${dateTR(j.now)}`;
+renderWhaleIntegrity(j.whales);
+}catch(e){$("sysJobs").innerHTML='<tr><td colspan="3" class="red">Sistem durumu okunamadı.</td></tr>'}
+}
+
+function renderPlans(){
+const lang=document.documentElement.lang||"tr";
+$("planRows").innerHTML=Object.entries(FEATURES).map(([f,l])=>`<tr><td>${esc(l[lang]??l.tr)}</td>${PLAN_ORDER.map(p=>`<td class="${PLANS[p].features.includes(f)?"green":"muted"}">${PLANS[p].features.includes(f)?"✓":"—"}</td>`).join("")}</tr>`).join("")+
+`<tr><td>Günlük AI kullanım limiti</td>${PLAN_ORDER.map(p=>`<td>${PLANS[p].aiDaily}</td>`).join("")}</tr><tr><td>Fiyat</td>${PLAN_ORDER.map(()=>`<td class="muted">belirlenmedi</td>`).join("")}</tr>`;
+}
+
+async function loadMembers(){
+renderPlans();
+try{
+const r=await fetch("/api/admin/members",{cache:"no-store"});
+const j=await r.json().catch(()=>({}));
+if(!r.ok||!j.ok)throw Error(j.error||"");
+$("memberRows").innerHTML=j.members.length?j.members.map(m=>`<tr><td>${esc(m.email??"—")}${m.roles.includes("admin")?' <span class="tag buy">ADMIN</span>':""}</td><td>${m.createdAt?dateTR(Date.parse(m.createdAt)):"—"}</td><td>${m.confirmed?"✓":"bekliyor"}</td>
+<td><select data-member="${esc(m.id)}" aria-label="Paket">${PLAN_ORDER.map(p=>`<option ${p===m.plan?"selected":""}>${p}</option>`).join("")}</select></td></tr>`).join(""):'<tr><td colspan="4" class="muted">Henüz üye yok.</td></tr>';
+for(const sel of document.querySelectorAll("select[data-member]"))sel.addEventListener("change",()=>setPlan(sel));
+$("memberMeta").textContent=`${j.members.length} üye`;
+}catch(e){$("memberRows").innerHTML=`<tr><td colspan="4" class="red">Üye listesi alınamadı.${e.message?" "+esc(e.message):""}</td></tr>`}
+}
+
+async function setPlan(sel){
+sel.disabled=true;
+try{
+const r=await fetch("/api/admin/members/plan",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({userId:sel.dataset.member,plan:sel.value})});
+const j=await r.json().catch(()=>({}));
+$("memberMeta").textContent=r.ok&&j.ok?`Paket güncellendi: ${j.plan}`:`Paket güncellenemedi: ${j.error??r.status}`;
+}finally{sel.disabled=false}
+}
+
+$("sysBtn").addEventListener("click",loadSystem);
+
 $("tgBtn").addEventListener("click",sendTelegram);
 
 $("bvBtn").addEventListener("click",testBitvavo);
@@ -1670,9 +1907,9 @@ $("caiSymbol").addEventListener("change",caiSelectionChanged);
 $("caiTf").addEventListener("change",caiSelectionChanged);
 
 // Back from the background (iPhone Safari pauses timers): reload at once if the data is older than a minute.
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&Date.now()-caiLoadedAt>60000)setTimeout(loadChartAi,1500)});
+document.addEventListener("visibilitychange",()=>{if(can("chartAi")&&document.visibilityState==="visible"&&Date.now()-caiLoadedAt>60000)setTimeout(loadChartAi,1500)});
 
-window.addEventListener("pageshow",e=>{if(e.persisted)setTimeout(loadChartAi,1500)});
+window.addEventListener("pageshow",e=>{if(can("chartAi")&&e.persisted)setTimeout(loadChartAi,1500)});
 
 loadPrices();
 
@@ -1680,21 +1917,19 @@ refreshAnalysis(true);
 
 connectWS();
 
-loadWhaleHistory().then(backfill);
+if(can("whales"))loadWhaleHistory().then(backfill);
 
-loadCommentary();
+if(can("aiCommentary"))loadCommentary();
 
-loadPerformance();
+if(can("performance"))loadPerformance();
 
-loadTelegram();
+if(ADMIN){loadTelegram();loadBitvavo();loadSystem();loadMembers()}
 
-loadBitvavo();
+if(can("signals"))loadFutures();
 
-loadFutures();
+if(can("chartAi")){loadChartAi();caiScheduleCandleTick();}
 
-loadChartAi();
-
-caiScheduleCandleTick();
+loadMarkets();
 
 setInterval(loadPrices,10000);
 
@@ -1704,17 +1939,17 @@ setInterval(()=>refreshAnalysis(false),15000);
 
 setInterval(()=>{renderWhales();renderPressure()},5000);
 
-setInterval(loadWhaleHistory,5*60000);
+if(can("whales"))setInterval(loadWhaleHistory,5*60000);
 
-setInterval(loadPerformance,5*60000);
+if(can("performance"))setInterval(loadPerformance,5*60000);
 
-setInterval(loadTelegram,5*60000);
+if(ADMIN){setInterval(loadTelegram,5*60000);setInterval(loadBitvavo,5*60000);setInterval(loadSystem,5*60000)}
 
-setInterval(loadBitvavo,5*60000);
+if(can("signals"))setInterval(loadFutures,60000);
 
-setInterval(loadFutures,60000);
+if(can("chartAi"))setInterval(loadChartAi,3*60000);
 
-setInterval(loadChartAi,3*60000);
+setInterval(loadMarkets,2*60000);
 
 </script>
 

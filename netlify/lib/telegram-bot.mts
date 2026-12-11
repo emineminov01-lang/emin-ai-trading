@@ -21,7 +21,8 @@ import { klines } from "./binance.mts";
 import { balanceMessage, publicBitvavoStatus } from "./bitvavo-service.mts";
 import { FUTURES_STALE_MS, systemStatusMessage } from "./status-format.mts";
 import { createFuturesApi, futuresPrice, liveFuturesView, readFuturesDoc, statsBundle, type FuturesEvent } from "./futures.mts";
-import { futuresCoinMessage, futuresEventMessage, futuresOverviewMessages, futuresPerformanceMessage, futuresSignalMessage } from "./futures-format.mts";
+import { futuresCoinMessage, futuresOverviewMessages, futuresPerformanceMessage } from "./futures-format.mts";
+import { signalCard } from "./signal-card.mts";
 import { FUTURES_SYMBOLS, isCompleteSignal } from "../../public/js/futures.js";
 import {
   WHALE_ALERT_MAX_AGE_MS,
@@ -34,8 +35,8 @@ import {
   whaleEventMessage,
   type CooldownMap,
 } from "./whale-alerts.mts";
-import { emptySignals, emptyState, readJSON, recentWhales, store, writeJSON, type CollectorState, type SignalsDoc, type Whale } from "./store.mts";
-import { botToken, createTelegram, isGoneError, ownerChatId, sendMessage, webhookSecret, type TelegramClient } from "./telegram.mts";
+import { emptySignals, emptyState, readJSON, recentWhales, store, updateJSON, withLock, writeJSON, type CollectorState, type SignalsDoc, type Whale } from "./store.mts";
+import { TelegramError, botToken, createTelegram, isGoneError, ownerChatId, sendMessage, webhookSecret, type TelegramClient } from "./telegram.mts";
 import {
   BOT_COMMANDS,
   BOT_USERNAME,
@@ -61,6 +62,15 @@ import {
 } from "./telegram-format.mts";
 
 export const MAX_SUBSCRIBERS = 500;
+
+// What the scheduled run may push to Telegram. Code constants on purpose (no env variable or command changes them).
+export const PUSH_POLICY = Object.freeze({ newSignals: true, editUpdates: true, summaries: false, spotChanges: false, whales: false, systemStatus: false });
+// Telegram message ids of announced signals, so their updates edit the same message.
+const MESSAGES_KEY = "telegram/messages";
+// chats: chatId → Telegram message id of the delivered card; failed: chats that will not get it (with the reason).
+type MessageDoc = Record<string, { at: number; closedAt?: number; chats: Record<string, number>; failed?: Record<string, { reason: string; at: number }>; dropped?: string[] }>;
+type PendingNew = { rec: any; firstAt: number; attempts: number; lastTryAt: number | null; lastError: string | null };
+type PendingEdit = { rec: any; attempts: number; since: number; updatedAt: number };
 const WEBHOOK_RECHECK_MS = 6 * 3600_000;
 const CHAT_PREFIX = "telegram/chats/";
 const BOT_CHECK_TTL_MS = 10 * 60 * 1000;
@@ -77,8 +87,11 @@ type TelegramState = {
   webhook: { url: string; tag: string; at: number } | null;
   lastNotifyAt: number | null;
   lastSummaryCandle: number | null;
-  // "<signal id>:<event>" of every futures notification already sent, so nothing goes out twice.
+  // "<signal id>:<event>" of every futures notification already handled (delivered, or dropped as stale/incomplete).
   sentFutures: string[];
+  // New signal cards waiting for a confirmed delivery, and card edits waiting for a retry.
+  pendingNew: Record<string, PendingNew>;
+  pendingEdits: Record<string, PendingEdit>;
   // Whale anti-spam: every whale order already processed (never announced twice) and, per
   // "<chatId>:<coin>", when that coin was last announced to that chat (cooldown, default 60 min).
   sentWhales: string[];
@@ -92,6 +105,8 @@ const emptyTgState = (): TelegramState => ({
   lastNotifyAt: null,
   lastSummaryCandle: null,
   sentFutures: [],
+  pendingNew: {},
+  pendingEdits: {},
   sentWhales: [],
   whaleCooldown: {},
 });
@@ -375,7 +390,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
         await saveSubscriber({ ...sub, signals: true, whales: WHALE_TELEGRAM_ALERTS_ENABLED, summary: true });
       }
       return reply(
-        `✅ <b>Bildirimlere abone oldun.</b>\nBinance Futures LONG / SHORT sinyallerini (15 dk ve 1 saat; giriş, TP1–TP3, stop, R/K) ve hedef/stop sonuçlarını buraya göndereceğim.${WHALE_TELEGRAM_ALERTS_ENABLED ? "" : `\n${WHALE_ALERTS_OFF_TEXT}`}\n\n${HELP}`,
+        `✅ <b>Bildirimlere abone oldun.</b>\nYalnızca yeni LONG / SHORT sinyallerini (15 dk ve 1 saat; giriş, TP1–TP3, stop, R/R, güven seviyesi) buraya göndereceğim. Hedef ve stop sonuçları aynı mesajda güncellenir.${WHALE_TELEGRAM_ALERTS_ENABLED ? "" : `\n${WHALE_ALERTS_OFF_TEXT}`}\n\n${HELP}`,
       );
     }
     case "stop":
@@ -444,7 +459,7 @@ export async function handleUpdate(update: any, tg: TelegramClient, now = Date.n
       return needSub(async (s) => {
         s.summary = cmd === "ozet_ac";
         await saveSubscriber(s);
-        return `✅ Saatlik sinyal özeti <b>${s.summary ? "AÇIK" : "KAPALI"}</b>`;
+        return `ℹ️ Saatlik özetler artık Telegram'a gönderilmiyor; yalnızca yeni sinyaller gelir. Özet ve ayrıntılar web panelinde. İstediğin an /sinyal yazabilirsin.`;
       });
     case "esik": {
       // The personal whale minimum only filters whale notifications, which are off on Telegram.
@@ -525,13 +540,235 @@ export function detectSignalChanges(state: TelegramState, updated: string[], lat
   return changes;
 }
 
-async function forEachLimited<T>(items: T[], limit: number, fn: (x: T) => Promise<void>) {
-  let i = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (i < items.length) await fn(items[i++]);
-    }),
-  );
+// --- Delivery of new signal cards -------------------------------------------------------------
+// A NEW signal is marked as sent only after Telegram accepted it. Until then it waits in
+// state.pendingNew and is tried again on the next runs while it is still fresh (MAX_NEW_SIGNAL_AGE_MS)
+// and still OPEN. Every delivered card's message id is stored per chat in telegram/messages, so a retry
+// never sends a second card to a chat that already has one. Deliveries run under a Blobs lock, so the
+// scheduled run and the panel button cannot send the same card at the same time.
+export const MAX_NEW_ATTEMPTS = 4;
+export const MAX_EDIT_ATTEMPTS = 6;
+const MAX_EDIT_AGE_MS = 86_400_000;
+const NOTIFY_LOCK_MS = 60_000;
+
+// How a failed Telegram call is handled:
+//   gone      chat blocked the bot / no longer exists → subscriber removed, never retried
+//   retry     429, 5xx or no connection (Telegram did not receive it) → tried again later
+//   uncertain timeout: Telegram may have delivered it → NOT sent again (prevents a duplicate card)
+//   permanent any other 4xx (e.g. invalid message) → not retried
+export function deliveryFailure(e: unknown): "gone" | "retry" | "uncertain" | "permanent" {
+  if (isGoneError(e)) return "gone";
+  if (e instanceof TelegramError) {
+    if (e.status === 0) return e.description === "timeout" ? "uncertain" : "retry";
+    if (e.status === 429 || e.status >= 500) return "retry";
+    return "permanent";
+  }
+  return "retry";
+}
+
+const DELIVERY_REASON_TR: Record<string, string> = {
+  gone: "sohbet botu engelledi / kapandı",
+  uncertain: "zaman aşımı — iletilmiş olabilir, mükerrer olmaması için tekrar gönderilmedi",
+  permanent: "Telegram mesajı reddetti",
+  limit: "deneme limiti doldu",
+};
+
+type Ctx = {
+  state: TelegramState;
+  msgDoc: MessageDoc;
+  touched: Set<string>;
+  removedIds: Set<string>;
+  tg: TelegramClient;
+  now: number;
+  counts: { sent: number; failed: number; removed: number; edited: number; editFailed: number; retried: number; uncertain: number };
+  dropped: string[];
+};
+
+async function saveMessages(ctx: Ctx) {
+  if (!ctx.touched.size && !ctx.removedIds.size) return;
+  await updateJSON<MessageDoc>(MESSAGES_KEY, {}, (cur) => {
+    for (const id of ctx.removedIds) delete cur[id];
+    for (const id of ctx.touched) {
+      const mine = ctx.msgDoc[id];
+      if (!mine) {
+        delete cur[id];
+        continue;
+      }
+      const theirs = cur[id];
+      cur[id] = theirs
+        ? { at: Math.min(theirs.at, mine.at), closedAt: mine.closedAt ?? theirs.closedAt, chats: { ...theirs.chats, ...mine.chats }, failed: { ...(theirs.failed ?? {}), ...(mine.failed ?? {}) } }
+        : mine;
+      for (const chat of Object.keys(cur[id].chats)) if (!(chat in mine.chats) && mine.dropped?.includes(chat)) delete cur[id].chats[chat];
+      delete (cur[id] as any).dropped;
+    }
+    return cur;
+  });
+}
+
+async function deliverPending(ctx: Ctx, subs: Subscriber[], latestById: Map<string, any>) {
+  const { state, msgDoc, tg, now, counts } = ctx;
+  const sentSet = new Set(state.sentFutures ?? []);
+  for (const [id, p] of Object.entries(state.pendingNew)) {
+    // Queued in an earlier run: the stored record has its current state (it may have closed meanwhile).
+    const rec = p.firstAt === now ? p.rec : latestById.get(id) ?? p.rec;
+    const why = rec.status !== "OPEN" ? "kapandı" : now - rec.time > MAX_NEW_SIGNAL_AGE_MS ? "eski" : !isCompleteSignal(rec) ? "eksik" : null;
+    if (why) {
+      ctx.dropped.push(`${id}:NEW:${why}`);
+      delete state.pendingNew[id];
+      sentSet.add(`${id}:NEW`);
+      continue;
+    }
+    p.attempts++;
+    p.lastTryAt = now;
+    const m = (msgDoc[id] = msgDoc[id] ?? { at: now, chats: {}, failed: {} });
+    m.failed = m.failed ?? {};
+    let waiting = 0;
+    for (const sub of subs) {
+      if (!sub.signals || !sub.tfs.includes(rec.tf)) continue;
+      const chat = String(sub.chatId);
+      if (m.chats[chat] || m.failed[chat]) continue; // already has this card (or failed for good): never twice
+      try {
+        const res = await sendMessage(tg, sub.chatId, signalCard(rec));
+        counts.sent++;
+        m.chats[chat] = Number(res?.message_id) || 0;
+        ctx.touched.add(id);
+        await saveMessages(ctx).catch((e) => console.error("telegram/messages save failed:", e?.message ?? e));
+      } catch (e: any) {
+        const kind = deliveryFailure(e);
+        counts.failed++;
+        console.error(`telegram send failed (${kind}): ${e?.message ?? e}`);
+        p.lastError = kind;
+        if (kind === "retry") {
+          waiting++;
+          continue;
+        }
+        if (kind === "uncertain") counts.uncertain++;
+        if (kind === "gone") {
+          await removeSubscriber(sub.chatId).catch(() => {});
+          counts.removed++;
+        }
+        m.failed[chat] = { reason: DELIVERY_REASON_TR[kind], at: now };
+        ctx.touched.add(id);
+      }
+    }
+    if (!waiting || p.attempts >= MAX_NEW_ATTEMPTS) {
+      if (waiting) {
+        for (const sub of subs) {
+          const chat = String(sub.chatId);
+          if (sub.signals && sub.tfs.includes(rec.tf) && !m.chats[chat] && !m.failed[chat]) m.failed[chat] = { reason: DELIVERY_REASON_TR.limit, at: now };
+        }
+        ctx.touched.add(id);
+      }
+      delete state.pendingNew[id];
+      sentSet.add(`${id}:NEW`);
+    } else counts.retried++;
+  }
+  state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
+}
+
+async function applyEdits(ctx: Ctx, latestById: Map<string, any>) {
+  const { state, msgDoc, tg, now, counts } = ctx;
+  for (const [id, p] of Object.entries(state.pendingEdits)) {
+    const rec = p.updatedAt === now ? p.rec : latestById.get(id) ?? p.rec;
+    const m = msgDoc[id];
+    if (!m || !Object.keys(m.chats).length) {
+      delete state.pendingEdits[id]; // never announced (or no chat left): nothing new is sent
+      continue;
+    }
+    p.attempts++;
+    let again = false;
+    for (const [chat, messageId] of Object.entries(m.chats)) {
+      if (!isAuthorizedChat(Number(chat)) || !messageId) continue;
+      try {
+        await tg("editMessageText", { chat_id: Number(chat), message_id: messageId, text: signalCard(rec), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+        counts.edited++;
+      } catch (e: any) {
+        if (/not modified/i.test(e?.description ?? "")) continue;
+        counts.editFailed++;
+        console.error(`telegram edit failed: ${e?.message ?? e}`);
+        if (/message to edit not found|message can't be edited/i.test(e?.description ?? "") || isGoneError(e)) {
+          delete m.chats[chat];
+          (m.dropped = m.dropped ?? []).push(chat);
+          ctx.touched.add(id);
+          continue;
+        }
+        // An edit is idempotent, so a timeout is safe to repeat.
+        const kind = deliveryFailure(e);
+        if (kind === "retry" || kind === "uncertain") again = true;
+      }
+    }
+    if (rec.status !== "OPEN" && !m.closedAt) {
+      m.closedAt = now;
+      ctx.touched.add(id);
+    }
+    if (!again || p.attempts >= MAX_EDIT_ATTEMPTS || now - p.since > MAX_EDIT_AGE_MS) delete state.pendingEdits[id];
+  }
+}
+
+// Merges this run's state into the stored one (CAS), so a concurrent writer (webhook registration,
+// a deferred enqueue) is never overwritten.
+async function saveTgState(state: TelegramState, resolvedNew: Set<string>, resolvedEdits: Set<string>) {
+  await updateJSON<TelegramState>("telegram/state", emptyTgState(), (cur) => {
+    const sent = [...new Set([...(cur.sentFutures ?? []), ...state.sentFutures])].slice(-MAX_SENT_KEYS);
+    const done = new Set(sent);
+    const pendingNew = { ...(cur.pendingNew ?? {}), ...state.pendingNew };
+    for (const id of Object.keys(pendingNew)) if (resolvedNew.has(id) || done.has(`${id}:NEW`)) delete pendingNew[id];
+    const pendingEdits = { ...(cur.pendingEdits ?? {}), ...state.pendingEdits };
+    for (const id of Object.keys(pendingEdits)) if (resolvedEdits.has(id) && !state.pendingEdits[id]) delete pendingEdits[id];
+    return {
+      ...cur,
+      ...state,
+      webhook: cur.webhook ?? state.webhook,
+      sentFutures: sent,
+      sentWhales: [...new Set([...(cur.sentWhales ?? []), ...state.sentWhales])].slice(-MAX_SENT_WHALES),
+      pendingNew,
+      pendingEdits,
+    };
+  });
+}
+
+async function lockWithWait<T>(fn: () => Promise<T>, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    const r = await withLock("telegram-notify", NOTIFY_LOCK_MS, fn);
+    if (r.locked) return r;
+    if (i < tries - 1) await new Promise((res) => setTimeout(res, 1500));
+  }
+  return { locked: false as const };
+}
+
+// Runs the whole delivery (queued new cards, then queued edits) for one run.
+async function runDelivery(tg: TelegramClient, now: number, prepare: (state: TelegramState) => void, records: any[] | null) {
+  return lockWithWait(async () => {
+    const state = await readTgState();
+    const before = { news: new Set(Object.keys(state.pendingNew)), edits: new Set(Object.keys(state.pendingEdits)) };
+    prepare(state);
+    const ctx: Ctx = {
+      state,
+      msgDoc: await readJSON<MessageDoc>(MESSAGES_KEY, {}, true),
+      touched: new Set(),
+      removedIds: new Set(),
+      tg,
+      now,
+      counts: { sent: 0, failed: 0, removed: 0, edited: 0, editFailed: 0, retried: 0, uncertain: 0 },
+      dropped: [],
+    };
+    const latestById = new Map<string, any>((records ?? []).map((r) => [r.id, r]));
+    if (Object.keys(state.pendingNew).length || Object.keys(state.pendingEdits).length) {
+      // Only authorized chats (owner + TELEGRAM_ALLOWED_CHAT_IDS) receive notifications.
+      const subs = (await listSubscribers()).filter((sub) => isAuthorizedChat(sub.chatId));
+      await deliverPending(ctx, subs, latestById);
+      await applyEdits(ctx, latestById);
+      if (ctx.counts.sent || ctx.counts.edited) state.lastNotifyAt = now;
+    }
+    // Message ids are kept 7 days after a signal closed (10 days at most).
+    for (const [id, m] of Object.entries(ctx.msgDoc)) {
+      if ((m.closedAt && now - m.closedAt > 7 * 86_400_000) || now - m.at > 10 * 86_400_000) ctx.removedIds.add(id);
+    }
+    await saveMessages(ctx);
+    const resolvedNew = new Set([...before.news].filter((id) => !state.pendingNew[id]));
+    const resolvedEdits = new Set([...before.edits, ...Object.keys(state.pendingEdits)].filter((id) => !state.pendingEdits[id]));
+    return { ctx, resolvedNew, resolvedEdits };
+  });
 }
 
 export async function notifySubscribers(out: CollectorOutput, now = Date.now(), tgOverride?: TelegramClient) {
@@ -539,133 +776,101 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
   if (!token && !tgOverride) return { skipped: "no token" };
   const tg = tgOverride ?? createTelegram(token!);
   if (!tgOverride && !(await checkBot(now, tg)).ok) return { skipped: "invalid token" };
-  const state = await readTgState();
 
-  const spotChanges = detectSignalChanges(state, out.updated, out.latest);
-  const changes = out.futures ? [] : spotChanges;
-  // Futures notifications: each signal event at most once, new signals only while fresh and complete.
-  const sentSet = new Set(state.sentFutures ?? []);
+  let changes: ReturnType<typeof detectSignalChanges> = [];
   const futEvents: FuturesEvent[] = [];
   const futSkipped: string[] = [];
-  for (const ev of out.futures?.events ?? []) {
-    const key = `${ev.rec?.id}:${ev.type}`;
-    if (sentSet.has(key)) {
-      futSkipped.push(`${key}:tekrar`);
-      continue;
+  let screened: ReturnType<typeof screenWhales> = { verified: [], rejected: [] };
+  let summaryDue = false;
+  let hourCandle = 0;
+  // Everything the run decides about its events, applied to the state it reads (again on a CAS retry).
+  const prepare = (state: TelegramState) => {
+    futEvents.length = 0;
+    futSkipped.length = 0;
+    const spotChanges = detectSignalChanges(state, out.updated, out.latest);
+    changes = out.futures ? [] : spotChanges;
+    const sentSet = new Set(state.sentFutures ?? []);
+    for (const ev of out.futures?.events ?? []) {
+      const id = ev.rec?.id;
+      const key = `${id}:${ev.type}`;
+      if (ev.type === "NEW") {
+        if (sentSet.has(key) || state.pendingNew[id]) {
+          futSkipped.push(`${key}:tekrar`);
+          continue;
+        }
+        if (!isCompleteSignal(ev.rec) || now - ev.rec.time > MAX_NEW_SIGNAL_AGE_MS || ev.rec.time - now > 60_000) {
+          futSkipped.push(`${key}:${isCompleteSignal(ev.rec) ? "eski" : "eksik"}`);
+          sentSet.add(key); // never sent later either
+          continue;
+        }
+        // Not marked as sent yet: queued until Telegram confirms delivery.
+        state.pendingNew[id] = { rec: ev.rec, firstAt: now, attempts: 0, lastTryAt: null, lastError: null };
+        futEvents.push(ev);
+        continue;
+      }
+      if (sentSet.has(key)) {
+        futSkipped.push(`${key}:tekrar`);
+        continue;
+      }
+      sentSet.add(key);
+      futEvents.push(ev);
+      // The record holds its final state; one edit per signal and chat.
+      const prev = state.pendingEdits[id];
+      state.pendingEdits[id] = { rec: ev.rec, attempts: 0, since: prev?.since ?? now, updatedAt: now };
     }
-    if (ev.type === "NEW" && (!isCompleteSignal(ev.rec) || now - ev.rec.time > MAX_NEW_SIGNAL_AGE_MS || ev.rec.time - now > 60_000)) {
-      futSkipped.push(`${key}:${isCompleteSignal(ev.rec) ? "eski" : "eksik"}`);
-      sentSet.add(key); // never sent later either
-      continue;
-    }
-    sentSet.add(key);
-    futEvents.push(ev);
-  }
-  state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
-  const futStats = out.futures ? statsBundle(out.futures.records, out.futures.ledger ?? []) : null;
-  // Whales: Telegram whale notifications are disabled (WHALE_TELEGRAM_ALERTS_ENABLED = false).
-  // Whale orders are still collected and stored by the collector; here they are only marked as
-  // processed, so nothing old is ever announced if the push is switched back on in code later.
-  const sentWhales = new Set(state.sentWhales ?? []);
-  const screened: ReturnType<typeof screenWhales> = WHALE_TELEGRAM_ALERTS_ENABLED
-    ? screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now)
-    : { verified: [], rejected: [] };
-  const freshWhales = screened.verified;
-  for (const w of out.newWhales) sentWhales.add(whaleKey(w));
-  state.sentWhales = [...sentWhales].slice(-MAX_SENT_WHALES);
-  const cooldownMs = whaleCooldownMs();
-  const cooldowns: CooldownMap = (state.whaleCooldown = state.whaleCooldown ?? {});
-  let whaleSuppressed = 0;
-  let whaleMessages = 0;
-  // Hourly summary: once per newly closed 1h candle.
-  const hourCandle = Math.max(0, ...out.updated.filter((k) => k.endsWith("-1h")).map((k) => out.latest[k]?.candleOpenTime ?? 0));
-  const summaryDue = hourCandle > 0 && hourCandle > (state.lastSummaryCandle ?? 0);
-  if (summaryDue) state.lastSummaryCandle = hourCandle;
+    state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
+    // Whales: Telegram whale notifications are disabled (WHALE_TELEGRAM_ALERTS_ENABLED = false).
+    // Whale orders are still collected and stored by the collector; here they are only marked as
+    // processed, so nothing old is ever announced if the push is switched back on in code later.
+    const sentWhales = new Set(state.sentWhales ?? []);
+    screened = WHALE_TELEGRAM_ALERTS_ENABLED
+      ? screenWhales(out.newWhales, referencePrices(out.latest, out.futures?.prices ?? {}), sentWhales, now)
+      : { verified: [], rejected: [] };
+    for (const w of out.newWhales) sentWhales.add(whaleKey(w));
+    state.sentWhales = [...sentWhales].slice(-MAX_SENT_WHALES);
+    state.whaleCooldown = state.whaleCooldown ?? {};
+    pruneCooldowns(state.whaleCooldown, now, whaleCooldownMs());
+    // Hourly summary candle is only remembered: summaries are never pushed (PUSH_POLICY.summaries = false).
+    hourCandle = Math.max(0, ...out.updated.filter((k) => k.endsWith("-1h")).map((k) => out.latest[k]?.candleOpenTime ?? 0));
+    summaryDue = hourCandle > 0 && hourCandle > (state.lastSummaryCandle ?? 0);
+    if (summaryDue) state.lastSummaryCandle = hourCandle;
+  };
 
-  let sent = 0;
-  let removed = 0;
-  let failed = 0;
-  if (changes.length || freshWhales.length || summaryDue || futEvents.length) {
-    // Only authorized chats (owner + TELEGRAM_ALLOWED_CHAT_IDS) receive notifications.
-    const subs = (await listSubscribers()).filter((sub) => isAuthorizedChat(sub.chatId));
-    const whales1h = out.allWhales1h ?? (await recentWhales(1, now).catch(() => freshWhales));
-    const pm = pressureMap(whales1h, out.latest, now);
-    // Pushed messages carry no whale lines while whale Telegram notifications are disabled.
-    const fullChanges: SignalChange[] = changes.map((c) =>
-      WHALE_TELEGRAM_ALERTS_ENABLED ? { ...c, p: pm[c.symbol]?.[c.tf]?.p, ws: pm[c.symbol]?.[c.tf]?.ws } : { ...c },
-    );
-
-    // Futures summary: one message per timeframe, each subscriber gets only their timeframes.
-    const futSummary = summaryDue && out.futures
-      ? futuresOverviewMessages(out.futures.latest, out.futures.records, out.futures.prices, now, "SAATLİK VADELİ SİNYAL ÖZETİ")
-      : [];
-    const summaryMsg = !summaryDue || out.futures
-      ? null
-      : signalsOverview(
-          Object.keys(TIMEFRAMES).map((tf) => ({
-            tf,
-            rows: SYMBOLS.map((s) => ({ symbol: s, a: out.latest[`${s}-${tf}`] ?? null, ws: WHALE_TELEGRAM_ALERTS_ENABLED ? (pm[s]?.[tf]?.ws ?? null) : null })),
-          })),
-          now,
-          "SAATLİK SİNYAL ÖZETİ",
-        );
-
-    await forEachLimited(subs, 8, async (sub) => {
-      const messages: string[] = [];
-      if (summaryMsg && sub.summary !== false) messages.push(summaryMsg);
-      if (sub.summary !== false) for (const m of futSummary) if (sub.tfs.includes(m.tf)) messages.push(m.text);
-      if (sub.signals) {
-        const mine = fullChanges.filter((c) => sub.tfs.includes(c.tf));
-        if (mine.length) messages.push(signalChangeMessage(mine));
-        for (const ev of futEvents) {
-          if (!sub.tfs.includes(ev.rec.tf)) continue;
-          const st = (futStats?.byTf[ev.rec.tf] as any) ?? null;
-          messages.push(ev.type === "NEW" ? futuresSignalMessage(ev.rec, st) : futuresEventMessage(ev, st));
-        }
-      }
-      // Never pushed while WHALE_TELEGRAM_ALERTS_ENABLED is false, whatever the chat's own setting says.
-      if (WHALE_TELEGRAM_ALERTS_ENABLED && sub.whales) {
-        const mine = freshWhales.filter((w) => w.usd >= whaleThreshold(w.s, sub.minWhaleUsd));
-        // Same coin at most once per cooldown window for this chat; big buys and sells shown apart.
-        const cd = applyCooldown(mine, sub.chatId, cooldowns, now, cooldownMs);
-        whaleSuppressed += cd.suppressed;
-        if (cd.send.length) {
-          messages.push(whaleEventMessage(buildWhaleEvents(cd.send), pm, cooldownMs, cd.carried, sub.minWhaleUsd));
-          whaleMessages++;
-        }
-      }
-      for (const m of messages) {
-        try {
-          await sendMessage(tg, sub.chatId, m);
-          sent++;
-        } catch (e: any) {
-          if (isGoneError(e)) {
-            await removeSubscriber(sub.chatId).catch(() => {});
-            removed++;
-            return;
-          }
-          failed++;
-          console.error(`telegram send to chat failed: ${e?.message ?? e}`);
-        }
-      }
+  const run = await runDelivery(tg, now, prepare, out.futures?.records ?? null);
+  let counts: Ctx["counts"] = { sent: 0, failed: 0, removed: 0, edited: 0, editFailed: 0, retried: 0, uncertain: 0 };
+  let dropped: string[] = [];
+  let pending = 0;
+  let deferred = false;
+  if (run.locked) {
+    const { ctx, resolvedNew, resolvedEdits } = run.value;
+    await saveTgState(ctx.state, resolvedNew, resolvedEdits);
+    counts = ctx.counts;
+    dropped = ctx.dropped;
+    pending = Object.keys(ctx.state.pendingNew).length;
+  } else {
+    // Another delivery is running (panel button): only queue this run's events, the next run sends them.
+    deferred = true;
+    await updateJSON<TelegramState>("telegram/state", emptyTgState(), (cur) => {
+      const state = { ...emptyTgState(), ...cur, pendingNew: { ...(cur.pendingNew ?? {}) }, pendingEdits: { ...(cur.pendingEdits ?? {}) } };
+      prepare(state);
+      return state;
     });
-    if (sent) state.lastNotifyAt = now;
   }
-  pruneCooldowns(cooldowns, now, cooldownMs);
-  await writeJSON("telegram/state", state);
   return {
     signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
     futuresEvents: futEvents.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`),
-    futuresSkipped: futSkipped,
+    futuresSkipped: [...futSkipped, ...dropped],
     whaleTelegram: WHALE_TELEGRAM_ALERTS_ENABLED ? "enabled" : "disabled",
-    whaleAlerts: freshWhales.length,
-    whaleMessages,
-    whaleSuppressed,
+    whaleAlerts: screened.verified.length,
+    whaleMessages: 0,
+    whaleSuppressed: 0,
     whaleRejected: screened.rejected.map((r) => `${r.key}:${r.reason}`).slice(0, 20),
-    summary: summaryDue,
-    sent,
-    removed,
-    failed,
+    summary: false,
+    summaryCandle: summaryDue ? hourCandle : null,
+    pushPolicy: PUSH_POLICY,
+    deferred,
+    pendingNew: pending,
+    ...counts,
   };
 }
 
@@ -696,10 +901,10 @@ export async function ensureWebhook(now = Date.now(), tgOverride?: TelegramClien
   await tg("setWebhook", { url, secret_token: secret, allowed_updates: ["message"], max_connections: 10 });
   await tg("setMyCommands", { commands: BOT_COMMANDS }).catch((e) => console.error("setMyCommands failed:", e?.message));
   await tg("setMyDescription", {
-    description: "EMIN AI TRADING: BTC, ETH, XRP ve SOL için LONG/SHORT/BEKLE sinyalleri (15 dk / 1 saat), hedef ve stop sonuçları. Yalnızca analiz — otomatik işlem açılmaz.",
+    description: "EMIN AI TRADING: kripto, altın, gümüş, Nasdaq 100 ve S&P 500 için yeni LONG/SHORT sinyalleri (15 dk / 1 saat). Hedef ve stop sonuçları aynı mesajda güncellenir. Yalnızca analiz — otomatik işlem açılmaz.",
   }).catch(() => {});
-  state.webhook = { url, tag, at: now };
-  await writeJSON("telegram/state", state);
+  // Only the webhook field is written (CAS), so a delivery state saved meanwhile is never overwritten.
+  await updateJSON<TelegramState>("telegram/state", emptyTgState(), (cur) => ({ ...emptyTgState(), ...cur, webhook: { url, tag, at: now } }));
   return { ok: true, registered: url };
 }
 
@@ -725,9 +930,10 @@ export async function checkBot(now = Date.now(), tgOverride?: TelegramClient): P
   return res;
 }
 
-// Dashboard button: sends the current 15m + 1h Binance Futures signals (active signal with entry,
-// TP1–TP3, stop, R/R and validity, or BEKLE with its reason) to the owner chat (TELEGRAM_CHAT_ID).
-// The message is built on the server from Binance data; nothing from the visitor is forwarded.
+// Dashboard button: delivers ONLY confirmed new signal cards that are still waiting for delivery (a failed
+// or postponed send), to the chats that do not have them yet. No overview, report, summary or status
+// message is sent; when nothing is waiting, nothing is sent. Same queue, lock and duplicate check as the
+// scheduled run, so a card is never sent twice.
 export async function sendPanelSignals(now = Date.now(), tgOverride?: TelegramClient) {
   const token = botToken();
   const chatId = ownerChatId();
@@ -736,21 +942,32 @@ export async function sendPanelSignals(now = Date.now(), tgOverride?: TelegramCl
   const last = await readJSON<number>("telegram/panel-send", 0, true);
   if (now - last < PANEL_SEND_COOLDOWN_MS) {
     const wait = Math.ceil((PANEL_SEND_COOLDOWN_MS - (now - last)) / 1000);
-    return { ok: false, status: 429, error: `Az önce gönderildi. ${wait} sn sonra tekrar deneyin.`, retryAfter: wait };
+    return { ok: false, status: 429, error: `Az önce denendi. ${wait} sn sonra tekrar deneyin.`, retryAfter: wait };
   }
   const tg = tgOverride ?? createTelegram(token!);
   const bot = await checkBot(now, tg);
   if (!bot.ok) return { ok: false, status: 502, error: `Telegram bot bağlantısı başarısız: ${bot.error}.` };
   await writeJSON("telegram/panel-send", now);
-  const texts = await futuresCommand(now, "PANEL — VADELİ SİNYALLER");
-  try {
-    for (const text of texts) await sendMessage(tg, chatId, text);
-  } catch (e: any) {
-    console.error("panel send failed:", e?.message ?? e);
-    const hint = e?.status === 400 || e?.status === 403 ? " Sohbet bulunamadı veya bot engellenmiş: botla sohbeti /start ile başlatın ve TELEGRAM_CHAT_ID değerini kontrol edin." : "";
-    return { ok: false, status: 502, error: `Telegram mesajı gönderilemedi.${hint}` };
-  }
-  return { ok: true, status: 200, sentAt: now };
+  const doc = await readFuturesDoc();
+  const run = await runDelivery(tg, now, () => {}, doc.records ?? []);
+  if (!run.locked) return { ok: false, status: 409, error: "Bildirim gönderimi şu an çalışıyor; birkaç saniye sonra tekrar deneyin." };
+  const { ctx, resolvedNew, resolvedEdits } = run.value;
+  await saveTgState(ctx.state, resolvedNew, resolvedEdits);
+  const pending = Object.keys(ctx.state.pendingNew).length;
+  const c = ctx.counts;
+  if (c.failed && !c.sent) return { ok: false, status: 502, error: "Bekleyen sinyal kartı Telegram'a iletilemedi; bir sonraki çalışmada yeniden denenecek.", pending };
+  return {
+    ok: true,
+    status: 200,
+    sentAt: now,
+    sent: c.sent,
+    edited: c.edited,
+    pending,
+    dropped: ctx.dropped,
+    message: c.sent
+      ? `${c.sent} onaylı yeni sinyal kartı gönderildi.`
+      : "Gönderilmeyi bekleyen onaylı yeni sinyal yok — hiçbir mesaj gönderilmedi. (Özet, rapor ve durum mesajları Telegram'a gönderilmez.)",
+  };
 }
 
 export async function publicStatus(now = Date.now()) {
@@ -772,5 +989,8 @@ export async function publicStatus(now = Date.now()) {
     subscribers: subs.blobs.length,
     lastNotifyAt: state.lastNotifyAt,
     lastPanelSendAt: lastPanel || null,
+    // Confirmed new signal cards still waiting for delivery (retried automatically while fresh).
+    pendingNew: Object.keys(state.pendingNew ?? {}).length,
+    pendingEdits: Object.keys(state.pendingEdits ?? {}).length,
   };
 }

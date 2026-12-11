@@ -23,11 +23,13 @@ import {
   emptyState,
   readJSON,
   store,
+  updateJSON,
   writeJSON,
   type CollectorState,
   type SignalsDoc,
   type Whale,
 } from "./store.mts";
+import { backupWhaleDays, safeToPrune, trackSources, type WhaleIntegrityState } from "./whale-data.mts";
 
 const MAX_PAGES = 10; // up to 10,000 aggregated trades per coin per run
 const MAX_LAG_MS = 60 * 60 * 1000; // if the cursor is more than 1h behind, skip ahead and record a gap
@@ -62,7 +64,8 @@ async function collectWhales(symbol: string, state: CollectorState, now: number)
   return { symbol, whales, nextCursor, trades: trades.length, gap };
 }
 
-async function appendWhales(whales: Whale[]) {
+async function appendWhales(whales: Whale[]): Promise<number> {
+  let duplicates = 0;
   const byDay = new Map<string, Whale[]>();
   for (const w of whales) {
     const d = dayKey(w.t);
@@ -70,12 +73,18 @@ async function appendWhales(whales: Whale[]) {
     byDay.get(d)!.push(w);
   }
   for (const [d, list] of byDay) {
-    const existing = await readJSON<Whale[]>(`whales/${d}`, [], true);
-    const seen = new Set(existing.map(whaleKey));
-    const merged = existing.concat(list.filter((w) => !seen.has(whaleKey(w))));
-    merged.sort((a, b) => a.t - b.t);
-    await writeJSON(`whales/${d}`, merged);
+    // CAS write: an overlapping run (or a restore) adding orders to the same day file is never overwritten.
+    let dup = 0;
+    await updateJSON<Whale[]>(`whales/${d}`, [], (existing) => {
+      const seen = new Set(existing.map(whaleKey));
+      const fresh = list.filter((w) => !seen.has(whaleKey(w)));
+      dup = list.length - fresh.length;
+      if (!fresh.length) return undefined;
+      return existing.concat(fresh).sort((a, b) => a.t - b.t);
+    });
+    duplicates += dup;
   }
+  return duplicates;
 }
 
 function summarize(a: any) {
@@ -136,29 +145,62 @@ async function updateSignals(state: CollectorState, signals: SignalsDoc, now: nu
   return updated;
 }
 
+const BACKUP_EVERY_MS = 3600_000;
+
+// Expired rate-limit windows and abandoned locks are removed once a day.
+async function cleanupCounters(state: CollectorState & { lastCleanup?: string }, now: number) {
+  if (state.lastCleanup === dayKey(now)) return;
+  for (const prefix of ["ratelimit/", "locks/"]) {
+    const { blobs } = await store().list({ prefix });
+    for (const b of blobs) {
+      const start = Number(b.key.split("/").pop());
+      if (prefix === "locks/" || (Number.isFinite(start) && now - start > 86_400_000)) {
+        if (prefix === "locks/") {
+          const lock = (await store(true).get(b.key, { type: "json" })) as { until?: number } | null;
+          if (lock && Number(lock.until) > Date.now()) continue;
+        }
+        await store().delete(b.key);
+      }
+    }
+  }
+  state.lastCleanup = dayKey(now);
+}
+
 async function pruneOldWhales(state: CollectorState, now: number) {
   const today = dayKey(now);
   if (state.lastPrune === today) return 0;
   const cutoff = dayKey(now - WHALE_RETENTION_DAYS * 86_400_000);
   const { blobs } = await store().list({ prefix: "whales/" });
   const old = blobs.filter((b) => b.key.slice("whales/".length) < cutoff);
-  await Promise.all(old.map((b) => store().delete(b.key)));
+  // A day is deleted from the live files only when its backup holds every order of it (never lost).
+  let pruned = 0;
+  for (const b of old) {
+    const day = b.key.slice("whales/".length);
+    if (await safeToPrune(day)) {
+      await store().delete(b.key);
+      pruned++;
+    }
+  }
   state.lastPrune = today;
-  return old.length;
+  return pruned;
 }
 
 export async function runCollector(now = Date.now()) {
-  const state = { ...emptyState(), ...(await readJSON<CollectorState>("state", emptyState(), true)) };
+  const state: CollectorState & WhaleIntegrityState & { backupPending?: boolean; lastCleanup?: string } = { ...emptyState(), ...(await readJSON<CollectorState>("state", emptyState(), true)) };
   const signals = { ...emptySignals(), ...(await readJSON<SignalsDoc>("signals", emptySignals(), true)) };
 
+  const failures: Record<string, string> = {};
   const results = await Promise.all(
     SYMBOLS.map((s) =>
       collectWhales(s, state, now).catch((e) => {
         console.error(`whales ${s} failed:`, e?.message ?? e);
+        failures[s] = String(e?.message ?? e);
         return null;
       }),
     ),
   );
+  // Source health per coin: outages are recorded with start and end; the fromId cursor resumes after them.
+  trackSources(state, SYMBOLS.map((s, i) => (results[i] ? { symbol: s, gap: results[i]!.gap } : { symbol: s, error: failures[s] })), now);
 
   const whales: Whale[] = [];
   for (const r of results) {
@@ -167,12 +209,24 @@ export async function runCollector(now = Date.now()) {
     if (r.nextCursor !== undefined) state.cursors[r.symbol] = r.nextCursor;
     if (r.gap) state.gaps = [...state.gaps, { s: r.symbol, at: now }].slice(-50);
   }
-  if (whales.length) await appendWhales(whales);
+  const duplicates = whales.length ? await appendWhales(whales) : 0;
+  state.duplicatesSkipped = (state.duplicatesSkipped ?? 0) + duplicates;
   if (state.coverageFrom === null && results.some(Boolean)) state.coverageFrom = now - FIRST_RUN_LOOKBACK_MS;
 
   const updated = await updateSignals(state, signals, now);
   if (updated.length) await writeJSON("signals", signals);
 
+  // Hourly backup of every stored day (today's running copy included) into the separate backup store, before any
+  // pruning. Unchanged days are skipped; a run that hits its time budget continues on the next run.
+  if (!state.lastBackupAt || now - state.lastBackupAt >= BACKUP_EVERY_MS || state.backupPending) {
+    const res = await backupWhaleDays(now, { state, budgetMs: 6000 }).catch((e) => (console.error("whale backup failed:", e?.message ?? e), null));
+    if (res) {
+      state.lastBackupAt = now;
+      state.lastBackup = dayKey(now);
+      state.backupPending = res.remaining.length > 0;
+    }
+  }
+  await cleanupCounters(state, now).catch(() => {});
   const pruned = await pruneOldWhales(state, now).catch(() => 0);
   state.lastRun = now;
   await writeJSON("state", state);
@@ -183,6 +237,8 @@ export async function runCollector(now = Date.now()) {
     signalsUpdated: updated,
     openSignals: signals.records.filter((r) => r.status === "OPEN").length,
     pruned,
+    duplicates,
+    sourcesDown: Object.keys(failures),
     newWhales: whales,
     latest: signals.latest,
   };

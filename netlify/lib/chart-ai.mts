@@ -22,7 +22,7 @@ import { decisionChecklist, disagreementReport, mtfReport, visionDataCheck, volu
 import { classifyFormations, formationScore, verifyVisionPatterns } from "../../public/js/chart-consensus.js";
 import { klinesHistory, klinesWithSource } from "./binance.mts";
 import { renderChartPng } from "./chart-image.mts";
-import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision } from "./chart-vision.mts";
+import { VISION_DAILY_LIMIT, VISION_MODEL, redact, runVision, takeVisionCredit } from "./chart-vision.mts";
 import { archiveOverflow, dayKey, readJSON, withLedger, writeJSON } from "./store.mts";
 
 export const DOC_KEY = "chart-ai/signals";
@@ -200,12 +200,9 @@ export async function visionFor(symbol: string, tf: string, candles: any[], anal
   }
   const [cached, legacy] = await Promise.all([readJSON<any>(key, null, true), readJSON<any>(legacyVisionKey(symbol, tf), null, true)]);
   if (!force && sameVisionCandle(cached, symbol, tf, analysis)) return { ...cached, cached: true };
-  const countKey = `chart-ai/vision-count/${dayKey(now)}`;
-  const used = await readJSON<number>(countKey, 0, true);
-  if (used >= VISION_DAILY_LIMIT) {
+  if (!(await takeVisionCredit(now))) {
     return { ...id, ok: false, limited: true, error: `Günlük görsel AI limiti (${VISION_DAILY_LIMIT}) doldu; matematiksel analiz geçerli.`, model: VISION_MODEL, at: now, previous: cached ?? null };
   }
-  await writeJSON(countKey, used + 1);
   let res: any;
   try {
     const { png, meta } = renderChartPng(candles);

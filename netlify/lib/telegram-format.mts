@@ -223,7 +223,7 @@ export function whaleSummaryMessage(recent: WhaleRow[], pressure: CoinPressure, 
 
 export const HELP = [
   `🤖 <b>EMIN AI TRADING Bot</b>`,
-  `BTC, ETH, XRP ve SOL için Binance Vadeli LONG / SHORT / BEKLE sinyalleri, hedef (TP) ve stop (SL) bildirimleri.`,
+  `BTC, ETH, XRP, SOL, Altın, Gümüş, Nasdaq 100 (QQQ) ve S&P 500 (SPY) için yeni LONG / SHORT sinyalleri. Hedef (TP) ve stop sonuçları aynı mesajda güncellenir; ayrıntılı analizler web panelindedir.`,
   ``,
   `<b>Vadeli sinyaller (Binance Futures)</b>`,
   `/sinyal veya /vadeli — 15 dakika ve 1 saat sinyalleri (ayrı mesajlar)`,
@@ -241,8 +241,7 @@ export const HELP = [
   `/start — bildirimlere abone ol`,
   `/stop — aboneliği bitir`,
   `/zaman 15m | 1h | hepsi — sinyal bildirimi zaman dilimi`,
-  `/sinyal_ac, /sinyal_kapat — vadeli sinyal ve hedef/stop bildirimleri`,
-  `/ozet_ac, /ozet_kapat — saatlik vadeli sinyal özeti`,
+  `/sinyal_ac, /sinyal_kapat — yeni sinyal bildirimleri`,
   `/durum — sistem durumu: bot, Binance Futures taraması, coinler, 15 dk / 1 saat sinyaller, balina takibi, Bitvavo`,
   ``,
   WHALE_ALERTS_OFF_TEXT,
@@ -258,7 +257,7 @@ export function settingsText(sub: Subscriber | null, whaleCooldownMin = 60) {
     `Vadeli sinyal ve hedef/stop bildirimleri: <b>${sub.signals ? "AÇIK" : "KAPALI"}</b>`,
     `Zaman dilimi: <b>${tfs}</b>`,
     `Balina bildirimleri: <b>${WHALE_TELEGRAM_ALERTS_ENABLED && sub.whales ? "AÇIK" : "KAPALI"}</b>`,
-    `Saatlik sinyal özeti: <b>${sub.summary !== false ? "AÇIK" : "KAPALI"}</b>`,
+    `Saatlik özet: <b>Telegram'a gönderilmez</b> (panelde)`,
     ...(WHALE_TELEGRAM_ALERTS_ENABLED
       ? [
           `Balina eşikleri: ${thr}`,

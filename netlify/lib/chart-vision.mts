@@ -5,6 +5,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { VISION_PATTERNS, parseVisionResponse } from "../../public/js/chart-vision.js";
 import type { ChartMeta } from "./chart-image.mts";
+import { dayKey, updateJSON } from "./store.mts";
 
 // Multimodal (image input) Gemini model on AI Gateway.
 export const VISION_MODEL = "gemini-3.5-flash";
@@ -68,8 +69,8 @@ const SCHEMA = {
   required: ["trend", "patterns", "support", "resistance", "bias", "confidence", "summary", "last_close", "last_candle", "volume"],
 };
 
-export function visionPrompt(symbol: string, tf: string, meta: ChartMeta) {
-  return `Bu görüntü ${symbol}/USDT ${tf === "15m" ? "15 dakikalık" : "1 saatlik"} Binance spot mum grafiğidir (yalnızca kapanmış ${meta.candles} mum, en sağdaki en son kapanan mum).
+export function visionPrompt(symbol: string, tf: string, meta: ChartMeta, market = "Binance spot") {
+  return `Bu görüntü ${symbol}/USDT ${tf === "15m" ? "15 dakikalık" : "1 saatlik"} ${market} mum grafiğidir (yalnızca kapanmış ${meta.candles} mum, en sağdaki en son kapanan mum).
 Görüntüdeki öğeler: yeşil mum = yükselen, kırmızı mum = düşen; sarı çizgi EMA 20, mavi çizgi EMA 50, mor çizgi EMA 200; alttaki çubuklar hacim; sağ eksende fiyat etiketleri.
 EN SON KAPANAN MUM İŞARETLİDİR: koyu mavi dikey bir sütunla vurgulanmıştır ve beyaz bir üçgen onu gösterir (genellikle üstünde). Sağında fiyat eksenine kadar boşluk bırakılmıştır; bu boşlukta mum yoktur. Vurgulu sütunun solundaki mum bir önceki mumdur ve son mum değildir. Son mumun gövdesi çok küçük olabilir; rengine dikkatle bak.
 YAKIN GÖRÜNÜM: fiyat ekseninin sağındaki beyaz çerçeveli kutu, son ${meta.zoom?.candles ?? 6} kapanmış mumu kendi fiyat ölçeğinde büyütülmüş olarak gösterir (EMA çizgisi yok). Kutudaki en sağdaki, koyu mavi sütunlu ve beyaz üçgenle işaretli mum, ana grafikteki işaretli son mumun AYNISIDIR. Son mumun rengini bu kutudan oku. Bu kutu ayrı bir grafik değildir; trend, formasyon ve seviyeleri ana grafikten oku.
@@ -90,7 +91,7 @@ Kurallar: yalnızca görüntüdeki bilgiyi kullan, fiyat uydurma, yatırım tavs
 
 export type VisionResult = ReturnType<typeof parseVisionResponse> & { model: string; at: number; ms?: number; error?: string };
 
-export async function runVision(png: Buffer, symbol: string, tf: string, meta: ChartMeta, now = Date.now()): Promise<VisionResult> {
+export async function runVision(png: Buffer, symbol: string, tf: string, meta: ChartMeta, now = Date.now(), opts: { timeoutMs?: number; market?: string } = {}): Promise<VisionResult> {
   const started = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -98,10 +99,10 @@ export async function runVision(png: Buffer, symbol: string, tf: string, meta: C
     const res = await Promise.race([
       gen({
         model: VISION_MODEL,
-        contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: png.toString("base64") } }, { text: visionPrompt(symbol, tf, meta) }] }],
+        contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: png.toString("base64") } }, { text: visionPrompt(symbol, tf, meta, opts.market) }] }],
         config: { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: "application/json", responseSchema: SCHEMA },
       }),
-      new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("Görsel AI zaman aşımı")), TIMEOUT_MS))),
+      new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("Görsel AI zaman aşımı")), opts.timeoutMs ?? TIMEOUT_MS))),
     ]);
     const parsed = parseVisionResponse(res?.text ?? "", { min: meta.min, max: meta.max });
     return { ...parsed, model: VISION_MODEL, at: now, ms: Date.now() - started } as VisionResult;
@@ -111,4 +112,15 @@ export async function runVision(png: Buffer, symbol: string, tf: string, meta: C
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Takes one credit of the shared daily Vision AI cap (chart AI + futures signals), atomically (CAS), so two
+// instances can never both use the last credit. Returns false when the cap is reached.
+export async function takeVisionCredit(now = Date.now()) {
+  let ok = false;
+  await updateJSON<number>(`chart-ai/vision-count/${dayKey(now)}`, 0, (used) => {
+    ok = (Number(used) || 0) < VISION_DAILY_LIMIT;
+    return ok ? (Number(used) || 0) + 1 : undefined;
+  });
+  return ok;
 }

@@ -333,8 +333,10 @@ function fakeTelegram() {
   const tg = async (method, body = {}) => {
     calls.push({ method, body });
     if (method === "getMe") return { username: "EminAITrading2026Bot" };
+    if (method === "sendMessage") return { message_id: calls.length, chat: { id: body.chat_id } };
     return true;
   };
+  tg.edits = () => calls.filter((c) => c.method === "editMessageText");
   tg.sent = () => calls.filter((c) => c.method === "sendMessage");
   return tg;
 }
@@ -353,7 +355,8 @@ test("Telegram signal message contains every mandatory field (SHORT and LONG)", 
     /TAKE PROFIT 2:<\/b> <code>96\.00<\/code>/,
     /TAKE PROFIT 3:<\/b> <code>94\.00<\/code>  \(kâr %6\.00\)/,
     /STOP LOSS:<\/b> <code>102\.00<\/code>  \(zarar %2\.00\)/,
-    /Risk\/Kazanç:<\/b> TP1 1:1\.00 · TP2 1:2\.00 · TP3 1:3\.00/,
+    // Real R/R from the rounded prices, net of fees and slippage (not a fixed 1:1 · 1:2 · 1:3).
+    /Risk\/Kazanç \(net, maliyet dahil\):<\/b> TP1 1:0\.87 · TP2 1:1\.80 · TP3 1:2\.74/,
     /RSI 14:<\/b> 41\.3 → 50'nin altında, satıcılar güçlü/,
     /EMA 50\/200:<\/b> EMA 50 EMA 200'ün altında → düşüş trendi/,
     /MACD:<\/b> MACD çizgisi sinyal çizgisinin altında → momentum aşağı/,
@@ -396,20 +399,26 @@ test("Telegram: futures signals replace spot change alerts and respect /zaman", 
   assert.deepEqual(r.futuresEvents, ["BTC-15m:NEW", "ETH-1h:NEW"]);
   const texts = tg.sent().map((m) => m.body.text);
   assert.equal(texts.length, 2);
-  assert.match(texts[0], /LONG — BTC\/USDT[\s\S]*15 dakika/);
-  assert.match(texts[1], /SHORT — ETH\/USDT[\s\S]*1 saat/);
+  assert.match(texts[0], /YENİ SİNYAL[\s\S]*<b>BTC<\/b> 🟢 <b>LONG<\/b> · 15m/);
+  assert.match(texts[1], /YENİ SİNYAL[\s\S]*<b>ETH<\/b> 🔴 <b>SHORT<\/b> · 1h/);
   assert.ok(!texts.some((t) => /SİNYAL DEĞİŞİMİ/.test(t)));
 
-  // Owner limits alerts to 1h → only the 1h event.
+  // Later results never send a new message: the message already sent for that signal is edited.
   await bot.handleUpdate({ message: { chat: { id: OWNER, type: "private" }, text: "/zaman 1h" } }, tg);
   const tg2 = fakeTelegram();
-  const ev = { type: "TP1", rec: { ...rec15, hits: [true, false, false] } };
+  const ev = { type: "TP1", rec: { ...rec15, hits: [true, false, false], stop: rec15.entry } };
   const ev2 = { type: "SL", rec: { ...rec1h, status: "SL", r: -1, pnlPct: -2, exit: 102 } };
-  await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [ev, ev2] } }, now, tg2);
-  const t2 = tg2.sent().map((m) => m.body.text);
-  assert.equal(t2.length, 1);
-  assert.match(t2[0], /STOP LOSS oldu/);
-  assert.match(t2[0], /Sonuç: <b>STOP<\/b> · -1\.00R/);
+  const r2 = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [ev, ev2] } }, now, tg2);
+  assert.equal(tg2.sent().length, 0);
+  assert.equal(r2.edited, 2);
+  const edits = tg2.edits().map((m) => m.body.text);
+  assert.ok(edits.some((t) => /TP1 gerçekleşti/.test(t) && /TP1: [^\n]*✅/.test(t)));
+  assert.ok(edits.some((t) => /SİNYAL · KAPANDI/.test(t) && /Sonuç: STOP<\/b> · -1\.00R/.test(t)));
+  // A new 15m signal is not sent to a chat that limited alerts to 1h.
+  const rec15b = newFuturesRecord({ ...baseSignal("LONG"), id: "SOL-15m-z", symbol: "SOL" });
+  const tg3 = fakeTelegram();
+  await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { ...futures, events: [{ type: "NEW", rec: rec15b }] } }, now, tg3);
+  assert.equal(tg3.sent().length, 0);
 });
 
 test("Telegram /performans and /vadeli overview", async () => {
@@ -460,28 +469,17 @@ test("Telegram: the same signal is never sent twice; stale or incomplete new sig
   assert.equal(tg.sent().length, 1);
 });
 
-test("Telegram hourly futures summary: 15 dk and 1 saat as separate messages, filtered by /zaman", async () => {
+test("Telegram: the hourly futures summary is never pushed", async () => {
   await reset();
   const h = 1_700_000_000_000 - (1_700_000_000_000 % 3600_000);
   const spotA = (t) => ({ direction: "BEKLE", entry: 1, candleOpenTime: t, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 });
   const latest = { "BTC-1h": spotA(h), "BTC-15m": spotA(h) };
   const futures = { events: [], records: [], latest: { "BTC-15m": { state: "BEKLE", reasons: ["x"] } }, prices: {} };
   const tg = fakeTelegram();
-  await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest, futures }, h + 4000_000, tg);
-  const texts = tg.sent().map((m) => m.body.text);
-  assert.equal(texts.length, 2);
-  assert.match(texts[0], /SAATLİK VADELİ SİNYAL ÖZETİ[\s\S]*Zaman dilimi: 15 dakika/);
-  assert.match(texts[1], /SAATLİK VADELİ SİNYAL ÖZETİ[\s\S]*Zaman dilimi: 1 saat/);
-  await bot.handleUpdate({ message: { chat: { id: OWNER, type: "private" }, text: "/zaman 15m" } }, tg);
-  const tg2 = fakeTelegram();
-  await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest: { "BTC-1h": spotA(h + 3600_000) }, futures }, h + 7600_000, tg2);
-  assert.equal(tg2.sent().length, 1);
-  assert.match(tg2.sent()[0].body.text, /15 dakika/);
+  const r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest, futures }, h + 4000_000, tg);
+  assert.equal(r.summary, false);
+  assert.equal(tg.sent().length, 0);
 });
-
-// ---------------------------------------------------------------------------
-// Performance audit: closed-only statistics, timeframes apart, no data loss
-// ---------------------------------------------------------------------------
 
 test("SHORT: TP1 → TP2 → TP3 = +2R; every level is stored on the record", () => {
   const rec = newFuturesRecord(baseSignal("SHORT"));
@@ -733,7 +731,9 @@ test("collector: expired 15m signal closes at market; Telegram sends each result
   const futures = { events: r.events, records: r.doc.records, ledger: r.doc.ledger, latest: {}, prices: {} };
   await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, now, tg);
   await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures }, now + 60_000, tg);
-  assert.equal(tg.sent().filter((m) => /XRP/.test(m.body.text)).length, 1);
+  // Never announced (no stored message): the result is not sent as a new message.
+  assert.equal(tg.sent().length, 0);
+  assert.equal(tg.edits().length, 0);
 });
 
 test("collector archives overflow into monthly blobs; API stats still cover every closed signal", async () => {

@@ -7,6 +7,7 @@ import type { Config } from "@netlify/functions";
 import { LEARN_EVERY_MS, LEARN_KEY, runChartAi, runLearning } from "../lib/chart-ai.mts";
 import { readJSON } from "../lib/store.mts";
 import { redact } from "../lib/chart-vision.mts";
+import { logErrors, recordRun } from "../lib/health.mts";
 
 export default async () => {
   const started = Date.now();
@@ -26,6 +27,9 @@ export default async () => {
   } catch (e: any) {
     out.learning = { error: redact(e?.message ?? e) };
   }
+  const errs = [...(((out.chart as any)?.errors ?? []) as string[]), (out.chart as any)?.error, (out.learning as any)?.error].filter(Boolean);
+  await logErrors("chart-ai", errs).catch(() => {});
+  await recordRun("chart-ai-collect", Date.now() - started, errs.length).catch(() => {});
   console.log(JSON.stringify({ ...out, ms: Date.now() - started }));
 };
 

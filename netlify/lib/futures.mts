@@ -9,6 +9,7 @@
 //   futures/archive/YYYY-MM  older closed signals moved out of futures/signals (never deleted)
 import { TIMEFRAMES, parseKlines, closedOnly } from "../../public/js/engine.js";
 import {
+  CRYPTO_FUTURES,
   FUTURES_SYMBOLS,
   evaluateFutures,
   futuresStats,
@@ -16,6 +17,8 @@ import {
   reverseFutures,
   trackFutures,
 } from "../../public/js/futures.js";
+import { HIGHER_TF, SECOND_TF, VISION_SOURCE_FUTURES, assessSignal, calibrate, higherTrend } from "../../public/js/signal-quality.js";
+import { SIGNAL_VISION_PER_RUN, SIGNAL_VISION_START_BEFORE_MS, SIGNAL_VISION_TIMEOUT_MS, futuresSignalVision } from "./signal-vision.mts";
 import { archiveOverflow, readJSON, withLedger, writeJSON } from "./store.mts";
 
 const HOSTS = [
@@ -64,13 +67,16 @@ export function createFuturesApi(fetchImpl: typeof fetch = fetch): FuturesApi {
     source: () => used,
     async get<T>(path: string): Promise<T> {
       let lastError: unknown;
+      // The starting host is read once: parallel requests may change `preferred` meanwhile, and re-reading it
+      // inside the loop could try the same (blocked) host twice and never the fallback.
+      const start = preferred;
       for (let i = 0; i < HOSTS.length; i++) {
-        const h = HOSTS[(preferred + i) % HOSTS.length];
+        const h = HOSTS[(start + i) % HOSTS.length];
         try {
           const res = await fetchImpl(h.base + path, { signal: AbortSignal.timeout(8000) });
           if (!res.ok) throw new Error(`${h.name} HTTP ${res.status}`);
           const json = (await res.json()) as T;
-          preferred = (preferred + i) % HOSTS.length;
+          preferred = (start + i) % HOSTS.length;
           used = h.name;
           return json;
         } catch (e) {
@@ -87,6 +93,15 @@ export async function futuresKlines(api: FuturesApi, symbol: string, interval: s
   if (opts.startTime !== undefined) q.set("startTime", String(opts.startTime));
   const raw = await api.get<unknown[][]>(`/fapi/v1/klines?${q}`);
   if (!Array.isArray(raw)) throw new Error("Invalid futures kline response");
+  return parseKlines(raw);
+}
+
+// Mark-price candles (Binance derives the mark price from the index of several spot exchanges plus the funding
+// basis): an independent series of the same market used to verify the math engine. Volume fields are 0.
+export async function markKlines(api: FuturesApi, symbol: string, interval: string, limit = FUTURES_KLINE_LIMIT) {
+  const q = new URLSearchParams({ symbol: `${symbol}USDT`, interval, limit: String(limit) });
+  const raw = await api.get<unknown[][]>(`/fapi/v1/markPriceKlines?${q}`);
+  if (!Array.isArray(raw)) throw new Error("Invalid mark price kline response");
   return parseKlines(raw);
 }
 
@@ -117,7 +132,70 @@ async function track(api: FuturesApi, rec: any, now: number, events: FuturesEven
   }
 }
 
-export async function runFutures(now = Date.now(), api: FuturesApi = createFuturesApi()) {
+// Higher-timeframe trends (1h for 15m — plus 4h for information —, 4h for 1h) and the independent mark-price series
+// are read only for a signal candidate, so normal runs make no extra requests. A failure leaves the row at "YOK" /
+// "bağımsız doğrulama yapılamadı" — never at a pass.
+async function trendFor(api: FuturesApi, symbol: string, htf: string, now: number) {
+  try {
+    return higherTrend(closedOnly(await futuresKlines(api, symbol, htf, { limit: 300 }), now), htf, now);
+  } catch {
+    return { trend: null, candleOpenTime: null, reason: "Üst zaman dilimi verisi alınamadı" };
+  }
+}
+
+export async function withQuality(api: FuturesApi, ev: any, closed: any[], doc: FuturesDoc, now: number, opts: { vision?: any; visionNote?: string } = {}) {
+  const sig = ev.signal;
+  const htf = HIGHER_TF[sig.tf as keyof typeof HIGHER_TF];
+  const stf = SECOND_TF[sig.tf as keyof typeof SECOND_TF];
+  const [higher, second, mark] = await Promise.all([
+    ev.context?.higher ?? trendFor(api, sig.symbol, htf, now),
+    stf ? ev.context?.second ?? trendFor(api, sig.symbol, stf, now) : Promise.resolve(null),
+    ev.context?.mark !== undefined ? ev.context.mark : markKlines(api, sig.symbol, sig.tf).then((m) => closedOnly(m, now)).catch(() => null),
+  ]);
+  const visionNote = opts.visionNote ?? "yeni sinyal kontrol listesinden geçtikten sonra çalışır";
+  const q = assessSignal(sig, closed, ev.analysis, { higher, second, mark, vision: opts.vision ?? null, visionSource: VISION_SOURCE_FUTURES, visionNote, now });
+  // Kept (not stored) so the Vision AI step of this run can re-assess the same candidate without new requests.
+  const context = { higher, second, mark, closed };
+  if (!q.ok) {
+    const why = q.checks.filter((c: any) => c.hard && c.status === "FAIL").map((c: any) => `${c.label} ✗ ${c.detail}`);
+    return { ...ev, state: "BEKLE", quality: q, reasons: [`${sig.dir} adayı kontrol listesinden geçemedi → BEKLE`, ...why], signal: undefined };
+  }
+  const conf = calibrate(q.score, withLedger(doc.records, doc.ledger ?? []));
+  const signal = { ...sig, quality: q, qualityScore: q.score, weak: q.weak, againstTrend: q.againstTrend, confidence: conf };
+  Object.defineProperty(signal, "context", { value: context, enumerable: false });
+  return { ...ev, quality: q, signal };
+}
+
+// Vision AI for the new signals of this run (futures candles of the same closed candle), then the checklist is
+// re-assessed with it. The Vision AI is soft: hard checks — and so the decision — stay the same.
+async function visionForNewSignals(api: FuturesApi, events: FuturesEvent[], doc: FuturesDoc, started: number, now: number) {
+  const fresh = events.filter((e) => e.type === "NEW" && e.rec?.context);
+  let ran = 0;
+  for (const e of fresh.sort((x, y) => (y.rec.qualityScore ?? 0) - (x.rec.qualityScore ?? 0))) {
+    const rec = e.rec;
+    const ctx = rec.context;
+    const left = 30_000 - (Date.now() - started);
+    let vision: any = null;
+    let note: string | undefined;
+    if (ran >= SIGNAL_VISION_PER_RUN) note = `bu çalışmada en fazla ${SIGNAL_VISION_PER_RUN} sinyal için çalışır (maliyet sınırı)`;
+    else if (left < SIGNAL_VISION_START_BEFORE_MS) note = "çalışma süresi yetmedi";
+    else {
+      ran++;
+      vision = await futuresSignalVision(rec, ctx.closed, now, Math.min(SIGNAL_VISION_TIMEOUT_MS, left - 6000)).catch(() => null);
+      if (!vision?.ok) note = vision?.error ?? "görsel AI yanıt vermedi";
+    }
+    const ev = { signal: rec, analysis: doc.latest[`${rec.symbol}-${rec.tf}`]?.analysis, context: ctx };
+    if (!ev.analysis) continue;
+    const q = assessSignal(rec, ctx.closed, ev.analysis, { higher: ctx.higher, second: ctx.second, mark: ctx.mark, vision, visionSource: VISION_SOURCE_FUTURES, visionNote: note, now });
+    if (!q.ok) continue; // cannot happen (vision is soft); the first assessment stays
+    Object.assign(rec, { quality: q, qualityScore: q.score, weak: q.weak, againstTrend: q.againstTrend, confidence: calibrate(q.score, withLedger(doc.records, doc.ledger ?? [])) });
+    const latest = doc.latest[`${rec.symbol}-${rec.tf}`];
+    if (latest?.signal?.id === rec.id) Object.assign(latest, { quality: q, signal: { ...latest.signal, quality: q, qualityScore: q.score, weak: q.weak, againstTrend: q.againstTrend } });
+  }
+}
+
+export async function runFutures(now = Date.now(), api: FuturesApi = createFuturesApi(), opts: { started?: number } = {}) {
+  const started = opts.started ?? Date.now();
   const doc = await readFuturesDoc(true);
   if (doc.trackingSince === null) doc.trackingSince = now;
   const events: FuturesEvent[] = [];
@@ -161,6 +239,8 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
           try {
             const closed = closedOnly(await futuresKlines(api, symbol, tf), now);
             ev = evaluateFutures(symbol, tf, closed, prices[symbol], now);
+            // Checklist before any signal: a failed hard check turns it into BEKLE (nothing recorded or sent).
+            if (ev.state === "SIGNAL") ev = await withQuality(api, ev, closed, doc, now);
           } catch (e: any) {
             errors.push(`mum ${key}: ${e?.message ?? e}`);
             ev = { symbol, tf, checkedAt: now, state: "VERI_YOK", reasons: ["Binance Futures verisi alınamadı; sinyal gönderilmedi"] };
@@ -184,6 +264,7 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
                 if (r) events.push(r);
               }
               const rec = newFuturesRecord(sig);
+              if (sig.context) Object.defineProperty(rec, "context", { value: sig.context, enumerable: false });
               doc.records.push(rec);
               events.push({ type: "NEW", rec });
             }
@@ -196,6 +277,8 @@ export async function runFutures(now = Date.now(), api: FuturesApi = createFutur
     }
   }
   await Promise.all(jobs);
+  // Vision AI on the futures candles of the new signals (soft check, time- and cost-capped).
+  await visionForNewSignals(api, events, doc, started, now).catch((e) => errors.push(`görsel AI: ${e?.message ?? e}`));
 
   // Old closed signals are archived, never deleted; statistics keep counting them through the ledger.
   const kept = await archiveOverflow("futures/archive", doc.records, doc.ledger ?? [], MAX_FUTURES_RECORDS);
@@ -227,7 +310,10 @@ export async function liveFuturesView(now = Date.now(), api: FuturesApi = create
       symbols.map(async (symbol) => {
         const key = `${symbol}-${tf}`;
         try {
-          latest[key] = evaluateFutures(symbol, tf, closedOnly(await futuresKlines(api, symbol, tf), now), prices[symbol], now);
+          const closed = closedOnly(await futuresKlines(api, symbol, tf), now);
+          let ev: any = evaluateFutures(symbol, tf, closed, prices[symbol], now);
+          if (ev.state === "SIGNAL") ev = await withQuality(api, ev, closed, emptyFuturesDoc(), now);
+          latest[key] = ev;
         } catch (e: any) {
           errors.push(`mum ${key}: ${e?.message ?? e}`);
           latest[key] = { symbol, tf, checkedAt: now, state: "VERI_YOK", reasons: ["Binance Futures verisi alınamadı"] };
