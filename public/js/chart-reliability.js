@@ -26,6 +26,11 @@ export const BREAKOUT_VOLUME_MIN = 1.2;
 export const RETEST_VOLUME_MIN = 1.0;
 // Model-read close vs Binance close: more than 0.3 % apart = data mismatch.
 export const CLOSE_TOLERANCE = 0.003;
+// Candle body below 0.1 % of the close: its colour is hard to read in the chart image (named as the cause when the
+// Vision AI misreads it; the check itself is never relaxed).
+export const SMALL_BODY_PCT = 0.001;
+// Fields of the newest candle as drawn in the image, compared with the Binance candle.
+export const OHLCV_FIELDS = ["open", "high", "low", "close", "volume"];
 // Higher timeframe of each analysed timeframe (1h is the highest analysed timeframe).
 export const HIGHER_TF = { "15m": "1h" };
 // Fixed a-priori weights of the adjusted estimate score (not fitted to any test result):
@@ -345,6 +350,18 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
     const ok = Math.abs(vd.lastClose - refClose) <= Math.abs(refClose) * 1e-9;
     add("imageClose", "Görüntü kapanışı = Binance", ok, `görüntü ${fmtPrice(vd.lastClose)}, Binance ${fmtPrice(refClose)}`);
   } else add("imageClose", "Görüntü kapanışı = Binance", false, "karşılaştırılacak kapanış yok — doğrulanamadı");
+  // OHLCV of the newest candle exactly as drawn in the image (stored since image version 3) against the Binance
+  // candle the math engine analysed: the image shows the same closed candle, with the same colour.
+  const il = vd.imageLast;
+  const refCandle = same ? math.candle ?? null : null;
+  if (il && refCandle) {
+    const diff = OHLCV_FIELDS.filter((f) => !(Number.isFinite(il[f]) && Number.isFinite(refCandle[f]) && Math.abs(il[f] - refCandle[f]) <= Math.abs(refCandle[f]) * 1e-9));
+    const timeOk = il.openTime === vision.candleOpenTime && (!Number.isFinite(vision.candleCloseTime) || il.closeTime === vision.candleCloseTime);
+    const colourOk = il.dir === sign(refCandle.close - refCandle.open);
+    const ok = !diff.length && timeOk && colourOk;
+    add("imageOhlcv", "Görüntüdeki son mum OHLCV = Binance", ok, ok ? `açılış ${fmtPrice(il.open)} · yüksek ${fmtPrice(il.high)} · düşük ${fmtPrice(il.low)} · kapanış ${fmtPrice(il.close)} · hacim ${il.volume} — görüntüde ${il.dir > 0 ? "yeşil" : il.dir < 0 ? "kırmızı" : "nötr"} çizildi` : [diff.length ? `farklı alan: ${diff.join(", ")}` : null, timeOk ? null : "mum zamanı farklı", colourOk ? null : "çizilen renk Binance rengiyle aynı değil"].filter(Boolean).join("; "));
+  } else if (il && !refCandle) add("imageOhlcv", "Görüntüdeki son mum OHLCV = Binance", null, "karşılaştırılacak Binance mumu yok");
+  else add("imageOhlcv", "Görüntüdeki son mum OHLCV = Binance", null, "eski kayıt: görüntüdeki mumun OHLCV değerleri saklanmamış (kapanış ayrıca kontrol edildi)");
   if (Number.isFinite(vision.readClose) && Number.isFinite(refClose)) {
     const diff = Math.abs(vision.readClose - refClose) / refClose;
     add("readClose", "Görsel AI'nin okuduğu kapanış", diff <= CLOSE_TOLERANCE, `okunan ${fmtPrice(vision.readClose)}, Binance ${fmtPrice(refClose)} (fark %${(diff * 100).toFixed(2)}; en fazla %${(CLOSE_TOLERANCE * 100).toFixed(1)})`);
@@ -355,11 +372,19 @@ export function visionDataCheck(math, vision, tf, now = Date.now()) {
     // The colour of the candle before it (stored when the Vision AI ran): when the model's colour is that one, it
     // most likely read the previous candle. The check still fails; this only names the cause.
     const prevRead = !ok && Number.isFinite(vd.prevCandleDir) && vd.prevCandleDir === vDir;
-    add("lastCandle", "Son mum yönü", ok, `görsel AI ${vision.lastCandle === "UP" ? "yeşil" : vision.lastCandle === "DOWN" ? "kırmızı" : "nötr"}, Binance ${refDir > 0 ? "yeşil" : refDir < 0 ? "kırmızı" : "nötr"}${prevRead ? " — görsel AI'nin rengi bir önceki mumun rengiyle aynı: son mum yerine bir önceki mumu okumuş" : ""}`);
+    // Body of the Binance candle as a share of its close: a very small body (BTC 15m 2026-12-11 07:00 UTC:
+    // −0.037 %, 3 px in an image before version 3) is easy to misread. The check still fails; this only names it.
+    const rc = same ? math.candle : null;
+    const bodyPct = rc && Number.isFinite(rc.open) && Number.isFinite(rc.close) && rc.close ? Math.abs(rc.close - rc.open) / Math.abs(rc.close) : null;
+    const smallBody = !ok && !prevRead && bodyPct !== null && bodyPct < SMALL_BODY_PCT;
+    const cause = prevRead ? " — görsel AI'nin rengi bir önceki mumun rengiyle aynı: son mum yerine bir önceki mumu okumuş" : smallBody ? ` — son mumun gövdesi çok küçük (%${(bodyPct * 100).toFixed(3)}, %${(SMALL_BODY_PCT * 100).toFixed(1)} altı): rengi görüntüden yanlış okunmuş` : "";
+    add("lastCandle", "Son mum yönü", ok, `görsel AI ${vision.lastCandle === "UP" ? "yeşil" : vision.lastCandle === "DOWN" ? "kırmızı" : "nötr"}, Binance ${refDir > 0 ? "yeşil" : refDir < 0 ? "kırmızı" : "nötr"}${cause}`);
     if (prevRead) checks[checks.length - 1].cause = "PREVIOUS_CANDLE";
+    else if (smallBody) checks[checks.length - 1].cause = "SMALL_BODY";
+    if (bodyPct !== null) checks[checks.length - 1].bodyPct = Number(bodyPct.toFixed(6));
   } else add("lastCandle", "Son mum yönü", false, vision.lastCandle ? "Binance mum yönü bilinmiyor — doğrulanamadı" : `last_candle: ${why("last_candle", vision.lastCandle === undefined)}`);
   add("volumeField", "Görsel AI hacim yorumu", !!VISION_VOLUME_TR[vision.volume], VISION_VOLUME_TR[vision.volume] ? `${VISION_VOLUME_TR[vision.volume]} (geçerli)` : `volume: ${why("volume", vision.volume === undefined)}`);
-  const dataKeys = ["sameCandle", "imageEnd", "imageClose", "readClose", "lastCandle", "volumeField"];
+  const dataKeys = ["sameCandle", "imageEnd", "imageClose", "imageOhlcv", "readClose", "lastCandle", "volumeField"];
   const mismatch = checks.some((c) => dataKeys.includes(c.key) && c.ok === false && !(c.key === "sameCandle" && vision.candleOpenTime < (math?.openTime ?? 0)));
   const older = vision.candleOpenTime < exp || (!!math && vision.candleOpenTime < math.openTime);
   const newer = vision.candleOpenTime > exp || (!!math && vision.candleOpenTime > math.openTime);

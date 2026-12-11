@@ -17,6 +17,11 @@ export const PIVOT_K = 3;
 export const MIN_CHART_CANDLES = 260;
 export const SR_LOOKBACK = 200;
 export const BREAKOUT_WINDOW = 12;
+// Fake breakout (bear trap below support / bull trap above resistance): the closes may stay beyond the level for at
+// most this many candles before the close back inside; a slower return is not a trap (PR #21).
+export const FAKE_BREAKOUT_MAX_BARS = 3;
+// Minimum distance (in ATR) of the break close beyond the level and of the return close back inside it.
+export const FAKE_BREAKOUT_MIN_ATR = 0.1;
 
 export const SCORE_NOTE = "Tahmini skor — kalibre edilmedi, gerçek başarı olasılığı değildir";
 
@@ -575,6 +580,49 @@ export function supportResistance(levels, close, n = 3) {
   return { support, resistance, nearestSupport: pick(support), nearestResistance: pick(resistance) };
 }
 
+// Mathematical verification of a fake breakout on closed candles only (no look-ahead: candles ≤ i).
+// `broken` = -1 when support was broken downwards (bear trap, bullish), 1 when resistance was broken upwards
+// (bull trap, bearish). breakAt = candle that closed beyond the level, backAt = candle that closed back inside.
+// Four checks, every one shown in the panel:
+//   break  the break close is at least FAKE_BREAKOUT_MIN_ATR beyond the level
+//   quick  at most FAKE_BREAKOUT_MAX_BARS candles closed beyond the level before the return
+//   back   the return close is at least FAKE_BREAKOUT_MIN_ATR back inside the level
+//   hold   every close after the return stays inside the level
+// CONFIRMED only when all four pass. A failed break / quick / hold check rejects the formation (FAILED): the closed
+// candles say it is not a trap. A return that is still too shallow is PENDING (the next close may confirm it).
+export function verifyFakeBreakout(cs, i, level, breakAt, backAt, broken, atr) {
+  const d = broken < 0 ? -1 : 1;
+  const tol = FAKE_BREAKOUT_MIN_ATR * atr;
+  const side = d < 0 ? "altında" : "üstünde";
+  const beyond = d * (cs[breakAt].close - level);
+  const bars = backAt - breakAt;
+  const inside = -d * (cs[backAt].close - level);
+  let holdFail = null;
+  for (let t = backAt + 1; t <= i; t++) {
+    if (-d * (cs[t].close - level) <= 0) {
+      holdFail = t;
+      break;
+    }
+  }
+  const atrTxt = (x) => (atr > 0 ? round(x / atr, 2) : "—");
+  const checks = [
+    { key: "break", label: "Kırılım kapanışı", ok: beyond > tol, detail: `kapanış ${round(cs[breakAt].close, 8)}, seviyenin (${round(level, 8)}) ${atrTxt(beyond)} ATR ${side} (en az ${FAKE_BREAKOUT_MIN_ATR} ATR)` },
+    { key: "quick", label: "Seviye dışında kalma süresi", ok: bars <= FAKE_BREAKOUT_MAX_BARS, detail: `${bars} mum seviyenin ${side} kapandı (sahte kırılım için en fazla ${FAKE_BREAKOUT_MAX_BARS})` },
+    { key: "back", label: "Geri dönüş kapanışı", ok: inside > tol, detail: `kapanış ${round(cs[backAt].close, 8)}, seviyenin ${atrTxt(inside)} ATR içinde (en az ${FAKE_BREAKOUT_MIN_ATR} ATR)` },
+    { key: "hold", label: "Dönüş sonrası tutunma", ok: holdFail === null, detail: holdFail !== null ? `dönüşten sonra kapanış tekrar seviyenin ${d < 0 ? "altına" : "üstüne"} geçti` : backAt < i ? `dönüşten sonraki ${i - backAt} kapanış seviyenin içinde kaldı` : "dönüş mumu en son kapanan mum" },
+  ];
+  const failed = checks.filter((c) => !c.ok);
+  const status = failed.some((c) => c.key !== "back") ? "FAILED" : failed.length ? "PENDING" : "CONFIRMED";
+  const why = failed.map((c) => `${c.label}: ${c.detail}`).join("; ");
+  const detail =
+    status === "CONFIRMED"
+      ? `kırılımdan ${bars} mum sonra kapanış tekrar seviyenin içine döndü ve tutundu (matematiksel doğrulama ${checks.length}/${checks.length})`
+      : status === "FAILED"
+      ? `formasyon geçersiz: ${why} — reddedildi`
+      : `doğrulanmadı: ${why} — sonraki kapanış bekleniyor`;
+  return { status, detail, checks, barsBeyond: bars, breakTime: cs[breakAt].closeTime };
+}
+
 // Levels known BREAKOUT_WINDOW candles ago, then what price did around them since.
 function breakoutPatterns(ctx, i, atr) {
   const cs = ctx.candles;
@@ -598,7 +646,8 @@ function breakoutPatterns(ctx, i, atr) {
     if (prevEv && prevEv.dir === -lastEv.dir) {
       if (lastEv.t >= i - 2) {
         const upFirst = prevEv.dir === 1;
-        out.push({ type: upFirst ? "FAKE_BREAKOUT_UP" : "FAKE_BREAKOUT_DOWN", dir: -prevEv.dir, index: lastEv.t, time: cs[lastEv.t].closeTime, status: "CONFIRMED", level, detail: "kırılım sonrası kapanış tekrar seviyenin içine döndü" });
+        const v = verifyFakeBreakout(cs, i, p, prevEv.t, lastEv.t, prevEv.dir, atr);
+        out.push({ type: upFirst ? "FAKE_BREAKOUT_UP" : "FAKE_BREAKOUT_DOWN", dir: -prevEv.dir, index: lastEv.t, time: cs[lastEv.t].closeTime, level, ...v });
       }
       continue;
     }
@@ -617,7 +666,10 @@ function breakoutPatterns(ctx, i, atr) {
         backAt = t;
         break;
       }
-      if (backAt >= i - 2) out.push({ type: up ? "FAKE_BREAKOUT_UP" : "FAKE_BREAKOUT_DOWN", dir: -ev.dir, index: backAt, time: cs[backAt].closeTime, status: "CONFIRMED", level, detail: "kırılım sonrası kapanış tekrar seviyenin içine döndü" });
+      if (backAt >= i - 2) {
+        const v = verifyFakeBreakout(cs, i, p, ev.t, backAt, ev.dir, atr);
+        out.push({ type: up ? "FAKE_BREAKOUT_UP" : "FAKE_BREAKOUT_DOWN", dir: -ev.dir, index: backAt, time: cs[backAt].closeTime, level, ...v });
+      }
       continue;
     }
     let touched = false;
@@ -831,7 +883,8 @@ export function decide(a) {
 // Compact, JSON-friendly summary for storage and the dashboard.
 export function summarizeChart(a) {
   if (!a) return null;
-  const pat = (p) => ({ type: p.type, label: p.label, dir: p.dir, status: p.status, statusLabel: STATUS_TR[p.status], detail: p.detail, level: p.level ?? null, time: p.time });
+  // `checks` (fake breakouts): the mathematical verification, shown in the panel.
+  const pat = (p) => ({ type: p.type, label: p.label, dir: p.dir, status: p.status, statusLabel: STATUS_TR[p.status], detail: p.detail, level: p.level ?? null, time: p.time, ...(p.checks ? { checks: p.checks, barsBeyond: p.barsBeyond, breakTime: p.breakTime } : {}) });
   return {
     openTime: a.openTime,
     closeTime: a.closeTime,

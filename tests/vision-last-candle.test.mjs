@@ -128,7 +128,9 @@ test("live BTC 15m case: same coin, timeframe and candle times; only the candle 
   // A colour that is not the previous candle's is still a mismatch, without that cause.
   const other = visionDataCheck(math, liveVision({ data: { ...liveVision().data, prevCandleDir: -1 } }), "15m", NOW).checks.find((c) => c.key === "lastCandle");
   assert.equal(other.ok, false);
-  assert.equal(other.cause, undefined);
+  // PR #21: not the previous candle's colour; the Binance body (−0.06 %) is very small, which is named instead.
+  assert.notEqual(other.cause, "PREVIOUS_CANDLE");
+  assert.equal(other.cause, "SMALL_BODY");
   assert.doesNotMatch(other.detail, /bir önceki/);
 });
 
@@ -339,7 +341,9 @@ test("chart image: the newest closed candle has its own column, a white marker a
   assert.equal(meta.version, img.CHART_VERSION);
   assert.equal(meta.to, cs.at(-1).closeTime, "the image ends at the newest closed candle");
   const px = pixels(png);
-  const plotR = px.w - 92;
+  // PR #21: the close-up panel is drawn right of the axis, so the main chart's right edge comes from the meta.
+  const plotR = meta.plotR;
+  assert.equal(plotR, img.MAIN_W - 92);
   // Highlighted column behind the newest candle (top of the price area and the volume area).
   assert.ok(same(px.at(meta.lastX, 14), img.LAST_BAND), "column at the top of the price area");
   assert.ok(same(px.at(meta.lastX, px.h - 12), img.LAST_BAND) || same(px.at(meta.lastX - 3, px.h - 12), img.LAST_BAND), "column in the volume area");

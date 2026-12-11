@@ -41,7 +41,8 @@ export const FORMATION_DIR = {
 };
 
 const isVolumeMarker = (t) => typeof t === "string" && t.startsWith("VOLUME_");
-const item = (p, cls, reason) => ({ type: p.type, label: p.label ?? PATTERN_LABEL[p.type] ?? p.type, dir: p.dir ?? 0, status: p.status ?? null, class: cls, classLabel: FORMATION_TR[cls], reason, time: p.time ?? null, level: p.level ?? null });
+// `checks`: the engine's mathematical verification of the formation (fake breakouts), kept for the panel.
+const item = (p, cls, reason) => ({ type: p.type, label: p.label ?? PATTERN_LABEL[p.type] ?? p.type, dir: p.dir ?? 0, status: p.status ?? null, class: cls, classLabel: FORMATION_TR[cls], reason, time: p.time ?? null, level: p.level ?? null, ...(Array.isArray(p.checks) ? { checks: p.checks } : {}) });
 
 // `math` = summarizeChart entry (patterns carry `time` = close time of their candle). Only closed candles count:
 // a formation is ONAYLI only when the engine confirmed it AND its candle closed at or before the analysed candle
