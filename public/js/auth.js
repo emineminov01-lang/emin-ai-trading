@@ -180,8 +180,8 @@ function showLogin(note = "") {
       <label>Şifre<input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">Giriş yap</button>
     </form>
-    <p class="note"><a href="#" id="to-recover">Şifremi unuttum</a></p>
-    <p class="note">Panel yalnızca yetkili hesaplara açıktır. Telegram bildirimleri bu girişten bağımsız çalışır.</p>`,
+    <p class="note"><a href="#" id="to-recover">Şifremi unuttum</a> · <a href="#" id="to-signup">Hesap oluştur</a></p>
+    <p class="note">Yönetim paneli yalnızca yetkili hesaplara açıktır; yeni üyeler FREE paketle başlar. Telegram bildirimleri bu girişten bağımsız çalışır.</p>`,
     note,
   );
   onSubmit("f-login", async (fd) => {
@@ -192,6 +192,45 @@ function showLogin(note = "") {
   $("to-recover").addEventListener("click", (e) => {
     e.preventDefault();
     showRecoverRequest();
+  });
+  $("to-signup").addEventListener("click", (e) => {
+    e.preventDefault();
+    showSignup();
+  });
+}
+
+// Member registration (Netlify Identity /signup). The account starts on FREE; the confirmation email must be
+// opened before the first sign-in. Plans (PRO / PREMIUM) are assigned on the server, never by the browser.
+export async function signUp(email, password, name = "") {
+  const r = await identity("/signup", { json: { email: String(email).trim(), password: String(password), data: name ? { full_name: String(name).slice(0, 80) } : {} } });
+  if (r.ok) return { ok: true, message: "Kayıt alındı. E-posta adresine gelen onay bağlantısını açtıktan sonra giriş yapabilirsin." };
+  if (r.gate) return { ok: false, error: ERR.gate };
+  if (r.status === 429) return { ok: false, error: ERR.rate };
+  const m = String(r.data?.msg ?? r.data?.error_description ?? "");
+  if (/already/i.test(m)) return { ok: true, message: "Kayıt alındı. E-posta adresine gelen onay bağlantısını açtıktan sonra giriş yapabilirsin." };
+  if (/password/i.test(m)) return { ok: false, error: ERR.weak };
+  return { ok: false, error: ERR.generic };
+}
+
+function showSignup() {
+  view(
+    "Hesap oluştur",
+    `<form id="f-signup" class="auth-form">
+      <label>Ad (isteğe bağlı)<input name="name" type="text" autocomplete="name" maxlength="80"></label>
+      <label>E-posta<input name="email" type="email" autocomplete="username" required></label>
+      <label>Şifre (en az 8 karakter)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button type="submit">Kayıt ol</button>
+    </form>
+    <p class="note">Yeni hesaplar FREE paketle başlar. Ödeme altyapısı hazırlık aşamasındadır; hiçbir ücret alınmaz.</p>
+    <p class="note"><a href="#" id="to-login">Girişe dön</a></p>`,
+  );
+  onSubmit("f-signup", async (fd) => {
+    const r = await signUp(fd.get("email"), fd.get("password"), fd.get("name") ?? "");
+    msg(r.ok ? r.message : r.error, !r.ok);
+  });
+  $("to-login").addEventListener("click", (e) => {
+    e.preventDefault();
+    showLogin();
   });
 }
 
@@ -234,14 +273,37 @@ function showSetPassword(kind, token) {
   });
 }
 
+// Signed in without panel access: the member's own account page (plan, features, AI usage, payment status).
 function showForbidden(email) {
   view(
-    "Erişim yetkisi yok",
-    `<p><b>${esc(email ?? "Bu hesap")}</b> ile giriş yapıldı, ancak bu hesabın yönetim paneline erişim yetkisi yok.</p>
-     <p class="note">Yetki, Netlify Identity'de kullanıcıya <b>admin</b> rolü verilerek açılır.</p>
+    "Hesabım",
+    `<p><b>${esc(email ?? "")}</b> ile giriş yapıldı. Yönetim paneli yalnızca yetkili hesaplara açıktır.</p>
+     <div id="acc-body" class="note">Hesap bilgisi yükleniyor...</div>
      <button id="auth-logout">Çıkış yap</button>`,
   );
   $("auth-logout").addEventListener("click", logout);
+  loadAccount().catch(() => {
+    if ($("acc-body")) $("acc-body").textContent = "Hesap bilgisi alınamadı.";
+  });
+}
+
+async function loadAccount() {
+  const r = await fetch("/api/account", { cache: "no-store" });
+  const a = await r.json();
+  if (!r.ok || !a.ok) throw new Error();
+  const lang = document.documentElement.lang || "tr";
+  const feats = a.features.map((f) => `<li class="${f.included ? "green" : "muted"}">${f.included ? "✓" : "—"} ${esc(f.label[lang] ?? f.label.tr)}</li>`).join("");
+  $("acc-body").innerHTML = `<p>Paket: <b>${esc(a.plan)}</b> · Günlük AI kullanımı: <b>${a.usage.used} / ${a.usage.limit}</b></p>
+    <ul class="reasons">${feats}</ul>
+    <p>${esc(a.payments.message)}</p>
+    <button type="button" id="acc-upgrade" disabled title="Ödeme altyapısı hazırlık aşamasında">PRO / PREMIUM'a geç (yakında)</button>
+    <div id="acc-markets"></div>`;
+  const m = await fetch("/api/markets", { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (m?.markets && $("acc-markets")) {
+    $("acc-markets").innerHTML = `<table class="compact"><tbody>${m.markets
+      .map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${x.price ? esc(String(x.price)) : "veri yok"}</td><td>${esc(x.stateLabel)}</td></tr>`)
+      .join("")}</tbody></table>`;
+  }
 }
 
 async function logout() {
@@ -276,7 +338,8 @@ function installFetchGuard() {
     if ((res.status === 401 || res.status === 403) && u.origin === location.origin && /^\/api\/(?!auth\/)/.test(u.pathname)) {
       // Only the panel guard's answers carry an "auth" field (other 403s, e.g. a cooldown, are left alone).
       const body = await res.clone().json().catch(() => null);
-      if (body?.auth) {
+      // "plan": signed in, the feature is just not in this member's plan — never a sign-out.
+      if (body?.auth && body.auth !== "plan") {
         document.body.classList.remove("authed");
         if (!$("auth") || $("auth").hidden) showLogin(body.auth === "login" ? "Oturumun sona erdi. Tekrar giriş yap." : "Bu hesabın panele erişim yetkisi yok.");
       }
@@ -307,7 +370,11 @@ export async function ensureSignedIn() {
       await refreshIfNeeded();
       const r = await fetch("/api/auth/me", { cache: "no-store" }).catch(() => null);
       const me = r && r.ok ? await r.json().catch(() => null) : null;
-      if (me?.panelAccess) {
+      // Panel operators, and members whose plan has more than the market overview (PRO / PREMIUM), get the
+      // dashboard; it shows only the sections of their plan (the server checks every call again). FREE members get
+      // their account page.
+      const member = !!me && (me.panelAccess || (me.features ?? []).some((f) => f !== "markets"));
+      if (member) {
         installFetchGuard();
         setInterval(renewSession, 4 * 60_000);
         // iPhone Safari pauses timers in the background: renew as soon as the tab is visible again.
@@ -315,7 +382,7 @@ export async function ensureSignedIn() {
           if (document.visibilityState === "visible") renewSession();
         });
         document.body.classList.add("authed");
-        addLogoutButton(me.email);
+        addLogoutButton(me.panelAccess ? me.email : `${me.email ?? ""} · ${me.plan}`);
         return me;
       }
       if (me) showForbidden(me.email);

@@ -21,11 +21,14 @@
 //   Not resolved within the validity window → closed at the market price ("SÜRE DOLDU").
 //   An opposite signal closes it at the new signal's entry ("TERS SİNYAL").
 import { MIN_CANDLES, STOP, TIMEFRAMES, analyzeCandles } from "./engine.js";
+import { SIGNAL_MARKETS } from "./markets.js";
 
-export const FUTURES_SYMBOLS = ["BTC", "ETH", "XRP", "SOL"];
+// Crypto (BTC, ETH, XRP, SOL) plus the Binance TradFi perpetuals: gold, silver, Nasdaq 100 (QQQ), S&P 500 (SPY).
+export const FUTURES_SYMBOLS = SIGNAL_MARKETS;
+export const CRYPTO_FUTURES = ["BTC", "ETH", "XRP", "SOL"];
 
-// PRICE_FILTER tickSize of the USDⓈ-M perpetual contracts (Binance /fapi/v1/exchangeInfo).
-export const FUTURES_TICK = { BTC: "0.10", ETH: "0.01", XRP: "0.0001", SOL: "0.01" };
+// PRICE_FILTER tickSize of the USDⓈ-M perpetual contracts (Binance /fapi/v1/exchangeInfo, checked 2026-12-11).
+export const FUTURES_TICK = { BTC: "0.10", ETH: "0.01", XRP: "0.0001", SOL: "0.01", XAU: "0.01", XAG: "0.01", QQQ: "0.01", SPY: "0.01" };
 
 // How long a signal is tracked before it is closed at market.
 export const VALIDITY_MS = { "15m": 4 * 3600_000, "1h": 24 * 3600_000 };
@@ -500,4 +503,80 @@ export function auditFutures(records, now = Date.now()) {
   if (st.exitSum !== st.closed) add("STATS_EXIT_SUM", null, `kapanış nedenleri toplamı ${st.exitSum}, kapanan ${st.closed}`);
   if (st.wins + st.losses + st.flat !== st.closed) add("STATS_WL_SUM", null, "kazanç + kayıp + başa baş ≠ kapanan");
   return { ok: issues.length === 0, checked: records.length, issues };
+}
+
+// ---------------------------------------------------------------------------
+// Net results after costs, LONG / SHORT split, full performance report
+// ---------------------------------------------------------------------------
+
+// Binance USDⓈ-M taker fee (VIP 0) and an assumed slippage, per side. A round trip pays both twice.
+export const FUTURES_COSTS = { feePct: 0.05, slippagePct: 0.02 };
+
+// Cost of one round trip expressed in R (share of the initial risk): (2·fee + 2·slippage)% · entry / risk.
+export function costR(rec, costs = FUTURES_COSTS) {
+  if (!(rec?.risk > 0) || !(rec?.entry > 0)) return null;
+  return Number(((((2 * costs.feePct + 2 * costs.slippagePct) / 100) * rec.entry) / rec.risk).toFixed(4));
+}
+
+// Real risk/reward of each target from the ROUNDED prices actually sent (entry, stop, TP1–TP3), gross and net of
+// round-trip costs (fee + slippage on entry and exit): net = (reward − cost) / (risk + cost). Also the net R/R of the
+// whole plan when all three targets are hit (a third closed at each target) and the net loss at the stop.
+export function realRiskReward(rec, costs = FUTURES_COSTS) {
+  if (!rec || !(rec.entry > 0) || ![rec.sl, rec.tp1, rec.tp2, rec.tp3].every(Number.isFinite)) return null;
+  const risk = Math.abs(rec.entry - rec.sl);
+  if (!(risk > 0)) return null;
+  const cost = (((2 * costs.feePct + 2 * costs.slippagePct) / 100) * rec.entry);
+  const r2 = (x) => Number(x.toFixed(2));
+  const rewards = [rec.tp1, rec.tp2, rec.tp3].map((tp) => Math.abs(tp - rec.entry));
+  const gross = rewards.map((w) => r2(w / risk));
+  const net = rewards.map((w) => r2((w - cost) / (risk + cost)));
+  const plan = rewards.reduce((sum, w, i) => sum + TARGET_SHARES[i] * w, 0);
+  return {
+    gross,
+    net,
+    planNet: r2((plan - cost) / (risk + cost)),
+    stopNetR: r2(-(risk + cost) / risk),
+    costR: r2(cost / risk),
+    costPct: Number(((cost / rec.entry) * 100).toFixed(3)),
+    riskPct: Number(((risk / rec.entry) * 100).toFixed(3)),
+  };
+}
+
+// Net R of a CLOSED signal after costs (null while open: an open signal is never a result).
+export function netR(rec, costs = FUTURES_COSTS) {
+  if (!rec || rec.status === "OPEN" || !Number.isFinite(rec.r)) return null;
+  const c = costR(rec, costs);
+  return c === null ? null : Number((rec.r - c).toFixed(4));
+}
+
+// futuresStats plus net-of-cost figures: netWins (net R > 0), netWinRate, sumNetR, avgNetR, sumCostR.
+export function netStats(records, costs = FUTURES_COSTS) {
+  const st = futuresStats(records);
+  let n = 0;
+  let wins = 0;
+  let sumNet = 0;
+  let sumCost = 0;
+  for (const r of records) {
+    const net = netR(r, costs);
+    if (net === null) continue;
+    n++;
+    sumNet += net;
+    sumCost += costR(r, costs);
+    if (net > 0) wins++;
+  }
+  return { ...st, netClosed: n, netWins: wins, netWinRate: n ? wins / n : null, sumNetR: Number(sumNet.toFixed(4)), avgNetR: n ? sumNet / n : null, sumCostR: Number(sumCost.toFixed(4)), costs };
+}
+
+// Overall, per timeframe, per market, per direction, per market+timeframe and per direction+timeframe.
+export function performanceReport(records, symbols = FUTURES_SYMBOLS, costs = FUTURES_COSTS) {
+  const tfs = Object.keys(TIMEFRAMES);
+  const pick = (f) => netStats(records.filter(f), costs);
+  const byTf = Object.fromEntries(tfs.map((tf) => [tf, pick((r) => r.tf === tf)]));
+  const bySymbol = Object.fromEntries(symbols.map((s) => [s, pick((r) => r.symbol === s)]));
+  const byDir = { LONG: pick((r) => r.dir === "LONG"), SHORT: pick((r) => r.dir === "SHORT") };
+  const byDirTf = {};
+  for (const d of ["LONG", "SHORT"]) for (const tf of tfs) byDirTf[`${d}-${tf}`] = pick((r) => r.dir === d && r.tf === tf);
+  const bySymbolTf = {};
+  for (const s of symbols) for (const tf of tfs) bySymbolTf[`${s}-${tf}`] = pick((r) => r.symbol === s && r.tf === tf);
+  return { overall: netStats(records, costs), byTf, bySymbol, byDir, byDirTf, bySymbolTf, costs };
 }

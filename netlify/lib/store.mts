@@ -58,7 +58,7 @@ export function emptySignals(): SignalsDoc {
 // History that is never thrown away
 // ---------------------------------------------------------------------------
 
-const LEDGER_FIELDS = ["id", "symbol", "tf", "dir", "status", "scoring", "entry", "sl", "tp1", "tp2", "tp3", "risk", "rr", "hits", "tp1Hit", "r", "pnlPct", "exit", "time", "closedAt"];
+const LEDGER_FIELDS = ["id", "symbol", "tf", "dir", "status", "scoring", "entry", "sl", "tp1", "tp2", "tp3", "risk", "rr", "hits", "tp1Hit", "r", "pnlPct", "exit", "time", "closedAt", "qualityScore", "weak", "againstTrend"];
 
 // The fields statistics need from a closed record.
 export function ledgerEntry(rec: any) {
@@ -119,4 +119,77 @@ export async function recentWhales(hours: number, now = Date.now()): Promise<Wha
     .flat()
     .filter((w) => w.t >= from)
     .sort((a, b) => b.t - a.t);
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency-safe writes (several function instances can run at the same time)
+// ---------------------------------------------------------------------------
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class ConflictError extends Error {}
+
+// Read-modify-write with an ETag check: the write only succeeds when nobody changed the blob since it was
+// read (onlyIfMatch / onlyIfNew); otherwise it is read again and `mutate` runs on the fresh value.
+// `mutate` must work only on the value it receives (it can run more than once) and may return
+// undefined to write nothing. After `attempts` lost races a ConflictError is thrown, nothing is overwritten.
+export async function updateJSON<T>(
+  key: string,
+  fallback: T,
+  mutate: (cur: T) => T | undefined | Promise<T | undefined>,
+  { attempts = 6, name = STORE_NAME }: { attempts?: number; name?: string } = {},
+): Promise<{ value: T; written: boolean; tries: number }> {
+  const s = getStore({ name, consistency: "strong" });
+  for (let i = 1; i <= attempts; i++) {
+    const got = await s.getWithMetadata(key, { type: "json" });
+    const cur = (got?.data ?? structuredClone(fallback)) as T;
+    const next = await mutate(cur);
+    if (next === undefined) return { value: cur, written: false, tries: i };
+    const res = !got ? await s.setJSON(key, next, { onlyIfNew: true }) : got.etag ? await s.setJSON(key, next, { onlyIfMatch: got.etag }) : await s.setJSON(key, next);
+    if (res?.modified !== false) return { value: next, written: true, tries: i };
+    await pause(15 * i + Math.random() * 40);
+  }
+  throw new ConflictError(`${key}: concurrent write conflict after ${attempts} attempts`);
+}
+
+// Cross-instance lock (Blobs, create-only write). A lock older than ttlMs counts as abandoned (crashed run).
+// Returns { locked: false } without running fn when another run holds it.
+export async function withLock<T>(name: string, ttlMs: number, fn: () => Promise<T>): Promise<{ locked: true; value: T } | { locked: false; heldUntil: number }> {
+  const s = getStore({ name: STORE_NAME, consistency: "strong" });
+  const key = `locks/${name}`;
+  const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const mine = { token, until: Date.now() + ttlMs };
+  let res = await s.setJSON(key, mine, { onlyIfNew: true });
+  if (res?.modified === false) {
+    const got = await s.getWithMetadata(key, { type: "json" });
+    const held = got?.data as { until?: number } | undefined;
+    if (got && Number(held?.until) > Date.now()) return { locked: false, heldUntil: Number(held!.until) };
+    res = got?.etag ? await s.setJSON(key, mine, { onlyIfMatch: got.etag }) : await s.setJSON(key, mine, { onlyIfNew: true });
+    if (res?.modified === false) return { locked: false, heldUntil: Date.now() + ttlMs };
+  }
+  try {
+    return { locked: true, value: await fn() };
+  } finally {
+    const cur = (await s.get(key, { type: "json" }).catch(() => null)) as { token?: string } | null;
+    if (cur?.token === token) await s.delete(key).catch(() => {});
+  }
+}
+
+// Global (all instances) fixed-window counter: returns the seconds to wait, or 0 when allowed.
+// Used for expensive requests (AI calls, Telegram sends) where a per-instance memory limit is not enough.
+export async function globalRateLimit(bucket: string, limit: number, windowMs: number, now = Date.now()) {
+  const start = now - (now % windowMs);
+  const key = `ratelimit/${bucket}/${start}`;
+  let allowed = false;
+  try {
+    await updateJSON<{ n: number }>(key, { n: 0 }, (cur) => {
+      allowed = (cur.n ?? 0) < limit;
+      return allowed ? { n: (cur.n ?? 0) + 1 } : undefined;
+    });
+  } catch (e: any) {
+    // Heavy contention on one counter: refuse rather than let requests through uncounted.
+    console.error("global rate limit:", e?.message ?? e);
+    allowed = false;
+  }
+  return allowed ? 0 : Math.max(1, Math.ceil((start + windowMs - now) / 1000));
 }

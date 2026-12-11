@@ -2,14 +2,17 @@
 // performance (wins, losses, success rate). Read only: no order is ever placed.
 // When the scheduled collector has not run recently (e.g. on a Deploy Preview), the latest state is
 // computed live from Binance Futures without storing anything.
-import { panelOnly } from "../lib/auth.mts";
+// Members with the signals feature (PRO, PREMIUM) and panel operators.
+import { featureOnly } from "../lib/membership.mts";
 import type { Config } from "@netlify/functions";
 import { liveFuturesView, readFuturesDoc, statsBundle, createFuturesApi, futuresPrice } from "../lib/futures.mts";
-import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS, auditFutures } from "../../public/js/futures.js";
+import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS, auditFutures, performanceReport } from "../../public/js/futures.js";
+import { calibrationTable } from "../../public/js/signal-quality.js";
+import { withLedger } from "../lib/store.mts";
 
 const STALE_MS = 12 * 60_000;
 
-export default panelOnly(async (req: Request) => {
+export default featureOnly("signals", async (req: Request) => {
   if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
   const now = Date.now();
   try {
@@ -36,6 +39,10 @@ export default panelOnly(async (req: Request) => {
         lastRun: doc.lastRun,
         trackingSince: doc.trackingSince,
         stats: statsBundle(doc.records, doc.ledger),
+        // Net of fees and slippage, LONG / SHORT apart, per market and timeframe (closed signals only).
+        report: performanceReport(withLedger(doc.records, doc.ledger ?? [])),
+        // Real results per quality-score bucket: how the confidence score relates to what really happened.
+        calibration: calibrationTable(withLedger(doc.records, doc.ledger ?? [])),
         // Read-only consistency check of the stored futures records (nothing is changed).
         audit: auditFutures(doc.records, now),
         open: doc.records.filter((r) => r.status === "OPEN"),

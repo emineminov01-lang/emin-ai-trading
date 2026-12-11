@@ -1,5 +1,6 @@
 // Telegram messages for Binance Futures signals (HTML parse mode, every dynamic value escaped).
-import { EXIT_LABEL, FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, openR, stopKind } from "../../public/js/futures.js";
+import { EXIT_LABEL, FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, indicatorNotes, netStats, openR, realRiskReward, stopKind } from "../../public/js/futures.js";
+import { withLedger } from "./store.mts";
 import { DISCLAIMER, TF_LABEL, dateTR, esc } from "./telegram-format.mts";
 
 const DIR_ICON: Record<string, string> = { LONG: "🟢", SHORT: "🔴" };
@@ -80,7 +81,7 @@ function levelLines(rec: any, stop = rec.sl) {
     `🎯 <b>TAKE PROFIT 2:</b> <code>${fmtFut(s, rec.tp2)}</code>  (kâr ${distPct(rec.entry, rec.tp2)})${hit(1)}`,
     `🎯 <b>TAKE PROFIT 3:</b> <code>${fmtFut(s, rec.tp3)}</code>  (kâr ${distPct(rec.entry, rec.tp3)})${hit(2)}`,
     stopLine(rec, stop),
-    `⚖️ <b>Risk/Kazanç:</b> TP1 ${fmtRR(rec.rr?.[0])} · TP2 ${fmtRR(rec.rr?.[1])} · TP3 ${fmtRR(rec.rr?.[2])}`,
+    ((rr) => (rr ? `⚖️ <b>Risk/Kazanç (net, maliyet dahil):</b> TP1 ${fmtRR(rr.net[0])} · TP2 ${fmtRR(rr.net[1])} · TP3 ${fmtRR(rr.net[2])}` : `⚖️ <b>Risk/Kazanç:</b> —`))(realRiskReward(rec)),
   ];
 }
 
@@ -229,6 +230,12 @@ export function futuresCoinMessage(
 export function futuresPerformanceMessage(bundle: { overall: FuturesStats; byTf: Record<string, FuturesStats>; bySymbol: Record<string, FuturesStats> }, records: any[], trackingSince: number | null) {
   const out = [`📈 <b>VADELİ SİNYAL PERFORMANSI</b>`, `<i>${trackingSince ? `${dateTR(trackingSince)} (TSİ) tarihinden beri` : "Takip henüz başlamadı"}</i>`, ""];
   out.push(`<b>Genel</b>: ${statsLine(bundle.overall)}`);
+  // Net of fees and slippage, and a loss is said plainly (the strategy is never presented as profitable).
+  const net = netStats(withLedger(records, []));
+  if (net.netClosed) {
+    out.push(`<b>Maliyet sonrası</b>: ortalama net ${rFmt(net.avgNetR)} · toplam net ${rFmt(net.sumNetR)} (${net.netClosed} kapanan)`);
+    if (net.avgNetR !== null && net.avgNetR < 0) out.push(`⚠️ <b>Strateji şu ana kadar maliyet sonrası zararda.</b> Kârlı bir sistem olarak sunulmaz.`);
+  }
   const ex = exitLine(bundle.overall);
   if (ex) out.push(ex);
   for (const tf of ["15m", "1h"]) {

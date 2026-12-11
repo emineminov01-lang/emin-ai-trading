@@ -1,10 +1,11 @@
 // GET /api/signals — signal history (closed candles) and performance statistics.
-import { panelOnly } from "../lib/auth.mts";
+// Members with the "performance" feature (PRO, PREMIUM) and panel operators.
+import { featureOnly } from "../lib/membership.mts";
 import type { Config } from "@netlify/functions";
 import { SYMBOLS, TIMEFRAMES, auditSpot, performanceStats, realR, targetHits } from "../../public/js/engine.js";
 import { emptySignals, emptyState, readJSON, withLedger, type CollectorState, type SignalsDoc } from "../lib/store.mts";
 
-export default panelOnly(async (req: Request) => {
+export default featureOnly("performance", async (req: Request) => {
   if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
   const [doc, state] = await Promise.all([
     readJSON<SignalsDoc>("signals", emptySignals()),

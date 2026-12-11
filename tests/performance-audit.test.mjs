@@ -323,7 +323,8 @@ test("source: futures statistics never read the spot store and spot statistics n
   const futFn = src("netlify/functions/futures.mts");
   const sigFn = src("netlify/functions/signals.mts");
   const futLib = src("netlify/lib/futures.mts");
-  assert.doesNotMatch(futFn, /readJSON|"signals"|performanceStats/);
+  // (the plan feature gate `featureOnly("signals", …)` names a membership feature, not the spot store)
+  assert.doesNotMatch(futFn.replace('featureOnly("signals"', ""), /readJSON|"signals"|performanceStats/);
   assert.doesNotMatch(sigFn, /futures/i);
   assert.match(futLib, /const KEY = "futures\/signals"/);
   assert.doesNotMatch(futLib.replace(/futures\/signals/g, ""), /"signals"/);

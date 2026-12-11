@@ -60,9 +60,11 @@ function fakeTelegram() {
   const tg = async (method, body = {}) => {
     calls.push({ method, body });
     if (method === "getMe") return { username: "EminAITrading2026Bot" };
+    if (method === "sendMessage") return { message_id: calls.length, chat: { id: body.chat_id } };
     return true;
   };
   tg.calls = calls;
+  tg.edits = () => calls.filter((c) => c.method === "editMessageText");
   tg.sent = () => calls.filter((c) => c.method === "sendMessage");
   return tg;
 }
@@ -154,8 +156,8 @@ function futuresOutput(now) {
   const events = [
     { type: "NEW", rec: long }, // LONG
     { type: "NEW", rec: short }, // SHORT
-    { type: "TP1", rec: { ...long, id: "BTC-15m-whale-off-TP", hits: [true, false, false] } }, // TP
-    { type: "SL", rec: { ...short, id: "ETH-1h-whale-off-SL", status: "SL", r: -1, pnlPct: -2, exit: 102 } }, // SL
+    { type: "TP1", rec: { ...long, hits: [true, false, false], stop: 100 } }, // TP
+    { type: "SL", rec: { ...short, status: "SL", r: -1, pnlPct: -2, exit: 102 } }, // SL
   ];
   return { events, records: [long, short], latest: {}, prices: {} };
 }
@@ -175,18 +177,13 @@ test("whale Telegram notifications are switched off by a code constant; trading 
   assert.match(src("netlify/lib/bitvavo.mts"), /export const WITHDRAWALS_ENABLED = false;/);
 });
 
-test("every whale-notification send path is behind the switch", () => {
+test("no whale-notification send path exists: the push code never builds a whale message", () => {
   const botSrc = src("netlify/lib/telegram-bot.mts");
-  // The whale alert message is built in exactly one place, inside the guarded block.
-  assert.equal(botSrc.match(/whaleEventMessage\(/g).length, 1);
-  assert.match(botSrc, /if \(WHALE_TELEGRAM_ALERTS_ENABLED && sub\.whales\) \{[\s\S]{0,600}whaleEventMessage\(/);
-  // No other server file calls a whale alert builder (definitions are fine, calls are not).
+  assert.match(botSrc, /whales: false/, "push policy keeps whales off");
+  // No server file calls a whale alert builder (definitions are fine, calls are not).
   const call = /(?<!function )\b(whaleEventMessage|whaleAlertMessage)\(/g;
   const files = ["netlify/lib", "netlify/functions"].flatMap((d) => readdirSync(new URL(`../${d}`, import.meta.url)).map((f) => `${d}/${f}`));
-  for (const f of files.filter((f) => f.endsWith(".mts"))) {
-    const n = (src(f).match(call) ?? []).length;
-    assert.equal(n, f === "netlify/lib/telegram-bot.mts" ? 1 : 0, f);
-  }
+  for (const f of files.filter((f) => f.endsWith(".mts"))) assert.equal((src(f).match(call) ?? []).length, 0, f);
 });
 
 test("collector keeps tracking BTC, ETH, XRP and SOL whales and storing history; Telegram gets no whale message", async () => {
@@ -253,17 +250,18 @@ test("LONG, SHORT, TP and SL notifications are still pushed — without any whal
   assert.deepEqual(r.futuresEvents, ["BTC-15m:NEW", "ETH-1h:NEW", "BTC-15m:TP1", "ETH-1h:SL"]);
   assert.equal(r.whaleMessages, 0);
   const texts = tg.sent().map((m) => m.body.text);
-  // 4 futures notifications to each of the 2 chats, nothing else.
-  assert.equal(texts.length, 8);
+  // Only the 2 new signals are sent to each of the 2 chats; TP1 and SL edit those messages.
+  assert.equal(texts.length, 4);
   for (const chat of [OWNER, SECOND]) {
     const mine = tg.sent().filter((m) => m.body.chat_id === chat).map((m) => m.body.text);
-    assert.equal(mine.length, 4);
-    assert.ok(mine.some((t) => /LONG — BTC\/USDT/.test(t)), "LONG");
-    assert.ok(mine.some((t) => /SHORT — ETH\/USDT/.test(t)), "SHORT");
-    assert.ok(mine.some((t) => /TP1/.test(t)), "TP");
-    assert.ok(mine.some((t) => /STOP LOSS oldu/.test(t)), "SL");
+    assert.equal(mine.length, 2);
+    assert.ok(mine.some((t) => /<b>BTC<\/b> 🟢 <b>LONG<\/b>/.test(t)), "LONG");
+    assert.ok(mine.some((t) => /<b>ETH<\/b> 🔴 <b>SHORT<\/b>/.test(t)), "SHORT");
+    const edits = tg.edits().filter((m) => m.body.chat_id === chat).map((m) => m.body.text);
+    assert.ok(edits.some((t) => /TP1 gerçekleşti/.test(t)), "TP");
+    assert.ok(edits.some((t) => /Sonuç: STOP/.test(t)), "SL");
   }
-  for (const t of texts) assert.doesNotMatch(t, WHALE_TEXT);
+  for (const t of [...texts, ...tg.edits().map((m) => m.body.text)]) assert.doesNotMatch(t, WHALE_TEXT);
 });
 
 test("no whale message even across many runs and after the cooldown window", async () => {
@@ -280,7 +278,7 @@ test("no whale message even across many runs and after the cooldown window", asy
   assert.equal(total, 0);
 });
 
-test("legacy spot alerts and the hourly summary carry no whale lines", async () => {
+test("legacy spot alerts and the hourly summary are not pushed at all (so no whale lines either)", async () => {
   await reset();
   const now = Date.now();
   const whales = [{ s: "BTC", t: now - 60_000, side: "BUY", qty: 10, usd: 900_000, px: 90_000, id: 1 }];
@@ -289,10 +287,7 @@ test("legacy spot alerts and the hourly summary carry no whale lines", async () 
   const tg = fakeTelegram();
   await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest: { "BTC-1h": a("BEKLE", t0) }, allWhales1h: whales }, now, tg);
   await bot.notifySubscribers({ newWhales: whales, updated: ["BTC-1h"], latest: { "BTC-1h": a("LONG", t0 + 3600_000) }, allWhales1h: whales }, now, tg);
-  const texts = tg.sent().map((m) => m.body.text);
-  assert.ok(texts.some((t) => /SAATLİK SİNYAL ÖZETİ/.test(t)));
-  assert.ok(texts.some((t) => /BTC\/USDT · 1 saat · LONG/.test(t)), "LONG change still pushed");
-  for (const t of texts) assert.doesNotMatch(t, WHALE_TEXT);
+  assert.equal(tg.sent().length, 0);
 });
 
 test("/start, /balina_ac and /esik cannot switch whale notifications back on", async () => {

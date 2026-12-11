@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BlobsServer } from "@netlify/blobs/server";
 
+const PANEL_GAP = 2 * 60 * 1000 + 1;
 const OWNER = 111222333;
 const FAKE_TOKEN = "123456789:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz";
 let server;
@@ -54,9 +55,11 @@ function fakeTelegram({ fail = {} } = {}) {
     calls.push({ method, body });
     if (fail[method]) throw fail[method](body);
     if (method === "getMe") return { username: "EminAITrading2026Bot" };
+    if (method === "sendMessage") return { message_id: calls.length, chat: { id: body.chat_id } };
     return true;
   };
   tg.calls = calls;
+  tg.edits = () => calls.filter((c) => c.method === "editMessageText");
   tg.sent = () => calls.filter((c) => c.method === "sendMessage");
   return tg;
 }
@@ -146,7 +149,7 @@ test("owner chat (TELEGRAM_CHAT_ID) is subscribed by default", async () => {
   assert.equal(subs[0].whales, false);
 });
 
-test("signal changes: baseline first, then LONG/SHORT/BEKLE changes are pushed", async () => {
+test("spot LONG/SHORT/BEKLE changes are tracked but never pushed (only new signals go to Telegram)", async () => {
   await reset();
   const tg = fakeTelegram();
   const t0 = 1_700_000_100_000 - (1_700_000_100_000 % 900_000);
@@ -154,27 +157,12 @@ test("signal changes: baseline first, then LONG/SHORT/BEKLE changes are pushed",
   const latest = { "BTC-15m": analysis("BEKLE", t0), "ETH-15m": analysis("LONG", t0) };
   let r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m", "ETH-15m"], latest }, now, tg);
   assert.equal(r.sent, 0, "first observation only sets the baseline");
-
   const t1 = t0 + 900_000;
   const latest2 = { "BTC-15m": analysis("LONG", t1), "ETH-15m": analysis("LONG", t1) };
   r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m", "ETH-15m"], latest: latest2 }, now, tg);
-  assert.deepEqual(r.signalChanges, ["BTC-15m:BEKLE>LONG"]);
-  const msgs = tg.sent();
-  assert.equal(msgs.length, 1);
-  assert.equal(msgs[0].body.chat_id, OWNER);
-  assert.match(msgs[0].body.text, /BTC\/USDT · 15 dk · LONG/);
-  assert.match(msgs[0].body.text, /önceki: BEKLE/);
-  assert.match(msgs[0].body.text, /otomatik işlem açılmaz/);
-
-  const t2 = t1 + 900_000;
-  r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: { "BTC-15m": analysis("SHORT", t2) } }, now, tg);
-  assert.deepEqual(r.signalChanges, ["BTC-15m:LONG>SHORT"]);
-  const t3 = t2 + 900_000;
-  r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: { "BTC-15m": analysis("BEKLE", t3) } }, now, tg);
-  assert.deepEqual(r.signalChanges, ["BTC-15m:SHORT>BEKLE"]);
-  // Same candle again → nothing new.
-  r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest: { "BTC-15m": analysis("LONG", t3) } }, now, tg);
-  assert.deepEqual(r.signalChanges, []);
+  assert.equal(r.pushPolicy.spotChanges, false);
+  assert.equal(r.sent, 0);
+  assert.equal(tg.sent().length, 0, "no spot change message is pushed");
 });
 
 test("whale buy/sell orders are never pushed to Telegram (PR #23)", async () => {
@@ -195,32 +183,29 @@ test("whale buy/sell orders are never pushed to Telegram (PR #23)", async () => 
   assert.equal(tg.sent().length, 0);
 });
 
-test("hourly summary is sent once per closed 1h candle", async () => {
+test("hourly summary is never pushed to Telegram", async () => {
   await reset();
   const tg = fakeTelegram();
   const h = 1_700_000_000_000 - (1_700_000_000_000 % 3600_000);
   const latest = Object.fromEntries(["BTC", "ETH", "XRP", "SOL"].flatMap((s) => [[`${s}-1h`, analysis("BEKLE", h)], [`${s}-15m`, analysis("LONG", h)]]));
-  const updated = Object.keys(latest);
-  let r = await bot.notifySubscribers({ newWhales: [], updated, latest, allWhales1h: [] }, h + 4000_000, tg);
-  assert.equal(r.summary, true);
-  assert.match(tg.sent()[0].body.text, /SAATLİK SİNYAL ÖZETİ/);
-  for (const s of ["BTC", "ETH", "XRP", "SOL"]) assert.match(tg.sent()[0].body.text, new RegExp(`<b>${s}</b>`));
-  r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-15m"], latest, allWhales1h: [] }, h + 4000_000, tg);
+  const r = await bot.notifySubscribers({ newWhales: [], updated: Object.keys(latest), latest, allWhales1h: [] }, h + 4000_000, tg);
   assert.equal(r.summary, false);
+  assert.equal(r.pushPolicy.summaries, false);
+  assert.equal(tg.sent().length, 0);
 });
 
 test("blocked chats are removed; owner /stop disables alerts instead", async () => {
   await reset();
   await bot.saveSubscriber(fmt.defaultSubscriber(555, "private"));
-  // A closed 1h candle triggers the hourly summary for every subscriber.
-  const h = 1_700_000_000_000 - (1_700_000_000_000 % 3600_000);
-  const latest = { "BTC-1h": analysis("BEKLE", h) };
+  // A new futures signal goes to every subscriber.
+  const now = Date.now();
+  const rec = { id: "BTC-15m-1", symbol: "BTC", tf: "15m", dir: "LONG", entry: 100, sl: 98, tp1: 102, tp2: 104, tp3: 106, risk: 2, rr: [1, 2, 3], time: now - 30_000, validUntil: now + 4 * 3600_000, candleCloseTime: now - 60_001, status: "OPEN", hits: [false, false, false], stop: 98 };
   const tg = fakeTelegram();
   const tgWrap = async (m, b) => {
     if (m === "sendMessage" && b.chat_id === 555) throw new tgLib.TelegramError("sendMessage", 403, "blocked");
     return tg(m, b);
   };
-  const r = await bot.notifySubscribers({ newWhales: [], updated: ["BTC-1h"], latest, allWhales1h: [] }, h + 4000_000, tgWrap);
+  const r = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { events: [{ type: "NEW", rec }], records: [rec], latest: {}, prices: {} } }, now, tgWrap);
   assert.equal(r.removed, 1);
   assert.equal(r.sent, 1);
   assert.equal(await bot.getSubscriber(555), null);
@@ -279,22 +264,40 @@ test("commands: /start, /zaman, /esik, /durum, /sinyal, /btc", async () => {
   }
 });
 
-test("panel send goes to TELEGRAM_CHAT_ID with a cooldown", async () => {
+test("panel send: only waiting confirmed new-signal cards go to TELEGRAM_CHAT_ID; nothing else, with a cooldown", async () => {
   await reset();
   const restore = mockBinance();
   try {
     const tg = fakeTelegram();
     const now = Date.now();
+    // Nothing waiting → no message at all (no overview, report or status).
     const r1 = await bot.sendPanelSignals(now, tg);
     assert.equal(r1.ok, true);
-    assert.equal(tg.sent()[0].body.chat_id, OWNER);
-    assert.equal(tg.sent().length, 2);
-    assert.match(tg.sent()[0].body.text, /PANEL — VADELİ SİNYALLER[\s\S]*Zaman dilimi: 15 dakika/);
-    assert.match(tg.sent()[1].body.text, /PANEL — VADELİ SİNYALLER[\s\S]*Zaman dilimi: 1 saat/);
+    assert.equal(r1.sent, 0);
+    assert.match(r1.message, /hiçbir mesaj gönderilmedi/);
+    assert.equal(tg.sent().length, 0);
     const r2 = await bot.sendPanelSignals(now + 10_000, tg);
     assert.equal(r2.ok, false);
     assert.equal(r2.status, 429);
-    assert.equal(tg.sent().length, 2);
+    // A new signal whose delivery failed (Telegram 502) waits; the button delivers exactly that card.
+    const rec = { id: "BTC-15m-p", symbol: "BTC", tf: "15m", dir: "LONG", entry: 100, sl: 98, tp1: 102, tp2: 104, tp3: 106, risk: 2, rr: [1, 2, 3], time: now - 30_000, validUntil: now + 4 * 3600_000, candleCloseTime: now - 60_001, status: "OPEN", hits: [false, false, false], stop: 98 };
+    const down = async (m, b) => {
+      if (m === "sendMessage") throw new tgLib.TelegramError("sendMessage", 502, "Bad Gateway");
+      return tg(m, b);
+    };
+    const n = await bot.notifySubscribers({ newWhales: [], updated: [], latest: {}, futures: { events: [{ type: "NEW", rec }], records: [rec], latest: {}, prices: {} } }, now, down);
+    assert.equal(n.sent, 0);
+    assert.equal(n.pendingNew, 1);
+    const r3 = await bot.sendPanelSignals(now + PANEL_GAP, tg);
+    assert.equal(r3.ok, true);
+    assert.equal(r3.sent, 1);
+    assert.equal(tg.sent().length, 1);
+    assert.equal(tg.sent()[0].body.chat_id, OWNER);
+    assert.match(tg.sent()[0].body.text, /YENİ SİNYAL/);
+    // Pressed again later: the card is already delivered → nothing is sent.
+    const r4 = await bot.sendPanelSignals(now + 2 * PANEL_GAP, tg);
+    assert.equal(r4.sent, 0);
+    assert.equal(tg.sent().length, 1);
   } finally {
     restore();
   }

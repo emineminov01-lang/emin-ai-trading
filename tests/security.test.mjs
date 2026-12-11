@@ -54,9 +54,11 @@ function fakeTelegram(webhookInfo = { url: "https://example.netlify.app/api/tele
     calls.push({ method, body });
     if (method === "getMe") return { username: "EminAITrading2026Bot" };
     if (method === "getWebhookInfo") return webhookInfo;
+    if (method === "sendMessage") return { message_id: calls.length, chat: { id: body.chat_id } };
     return true;
   };
   tg.calls = calls;
+  tg.edits = () => calls.filter((c) => c.method === "editMessageText");
   tg.sent = () => calls.filter((c) => c.method === "sendMessage");
   return tg;
 }
@@ -200,15 +202,14 @@ test("notifications reach the owner only; unauthorized subscribers get nothing; 
   await bot.saveSubscriber({ ...fmt.defaultSubscriber(STRANGER, "private"), whales: true });
   const now = Date.now();
   const whales = [{ s: "BTC", t: now, side: "BUY", qty: 10, usd: 900_000, px: 90_000, id: 9 }];
-  // A closed 1h candle triggers the hourly summary, so there is something to deliver.
-  const h = Math.floor(now / 3600_000) * 3600_000 - 3600_000;
-  const latest = { "BTC-1h": { direction: "BEKLE", entry: 1, candleOpenTime: h, e50: 1, e200: 1, rsi: 50, macd: { line: 0, signal: 0 }, atr: 1, volOK: true, takerBuyRatio: 0.5 } };
+  // A new futures signal, so there is something to deliver.
+  const rec = { id: "BTC-15m-sec", symbol: "BTC", tf: "15m", dir: "LONG", entry: 100, sl: 98, tp1: 102, tp2: 104, tp3: 106, risk: 2, rr: [1, 2, 3], time: now - 30_000, validUntil: now + 4 * 3600_000, candleCloseTime: now - 60_001, status: "OPEN", hits: [false, false, false], stop: 98 };
   const tg = fakeTelegram();
-  const r = await bot.notifySubscribers({ newWhales: whales, updated: ["BTC-1h"], latest, allWhales1h: whales }, now, tg);
+  const r = await bot.notifySubscribers({ newWhales: whales, updated: [], latest: {}, allWhales1h: whales, futures: { events: [{ type: "NEW", rec }], records: [rec], latest: {}, prices: {} } }, now, tg);
   assert.equal(r.sent, 1);
   assert.equal(r.whaleMessages, 0);
   assert.equal(tg.sent()[0].body.chat_id, OWNER);
-  assert.match(tg.sent()[0].body.text, /SAATLİK SİNYAL ÖZETİ/);
+  assert.match(tg.sent()[0].body.text, /YENİ SİNYAL/);
   assert.doesNotMatch(tg.sent()[0].body.text, /BALİNA|🐋/);
 });
 

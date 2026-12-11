@@ -10,6 +10,7 @@
 import type { Config } from "@netlify/functions";
 import { logout, verifyRequestOrigin } from "@netlify/identity";
 import { currentUser, isPanelAllowed } from "../lib/auth.mts";
+import { planSummary } from "../lib/membership.mts";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: NO_STORE });
@@ -21,7 +22,8 @@ export default async (req: Request) => {
     if (req.method !== "GET") return json({ error: "Method not allowed" }, 405);
     const u = await currentUser();
     if (!u) return json({ ok: false, error: "Giriş gerekli." }, 401);
-    return json({ ok: true, email: u.email, panelAccess: isPanelAllowed(u) });
+    // Plan and features decide which dashboard sections the member sees; the server checks them again on every call.
+    return json({ ok: true, email: u.email, panelAccess: isPanelAllowed(u), ...planSummary(u) });
   }
 
   if (action === "logout") {
