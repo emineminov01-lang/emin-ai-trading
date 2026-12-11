@@ -622,7 +622,8 @@ test("rate limit and duplicate POST guard", async () => {
 test("error log redacts secrets; usage report counts runs and Gemini calls; system view keeps safety switches off", async () => {
   await reset();
   assert.doesNotMatch(health.redactText("fetch https://api.telegram.org/bot123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ/sendMessage failed"), /ABCDEFGHIJ/);
-  assert.doesNotMatch(health.redactText("GET /x?key=AIzaSyA1234567890abcdefghijk"), /AIza/);
+  // Harmless example value (not key-shaped, so it never looks like a real secret): the key= value is hidden.
+  assert.doesNotMatch(health.redactText("GET /x?key=sahte-deger-123"), /sahte-deger-123/);
   const now = Date.now();
   await health.logErrors("collect", ["futures: HTTP 451", null], now);
   await health.recordRun("collect", 1234, 1, now);
