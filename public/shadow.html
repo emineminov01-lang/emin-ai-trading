@@ -39,6 +39,51 @@ a{color:#39e879}
 <main id="app"><div class="panel muted">Yükleniyor…</div></main>
 <script type="module">
 const app = document.getElementById("app");
+
+// Session: the same Netlify Identity cookies as the dashboard (nf_jwt / nf_refresh, same attributes). The dashboard
+// renews its one-hour access token in the browser before every API call (the server cannot do it for the request
+// that is already on its way); this page does the same before each call, so a token that expired while the
+// dashboard tab was paused (iPhone Safari) is renewed here instead of reaching the server stale and reading as
+// signed out. Access is still decided only on the server (Identity "admin" role).
+const IDENTITY = "/.netlify/identity";
+const cookie = (n) => {
+  const m = new RegExp(`(?:^|; )${n}=([^;]*)`).exec(document.cookie);
+  return m ? decodeURIComponent(m[1]) : null;
+};
+const setCookie = (n, v) => (document.cookie = `${n}=${encodeURIComponent(v)}; path=/; secure; samesite=lax`);
+const dropCookie = (n) => (document.cookie = `${n}=; path=/; secure; samesite=lax; expires=Thu, 01 Jan 1970 00:00:00 GMT`);
+function jwtExp(jwt) {
+  try {
+    return JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp ?? 0;
+  } catch {
+    return 0;
+  }
+}
+async function refreshIfNeeded(marginS = 600) {
+  const jwt = cookie("nf_jwt");
+  const refresh = cookie("nf_refresh");
+  if (!jwt || !refresh || jwtExp(jwt) - Date.now() / 1000 > marginS) return;
+  const res = await fetch(`${IDENTITY}/token`, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh }).toString(),
+    credentials: "same-origin",
+    cache: "no-store",
+  }).catch(() => null);
+  // A non-JSON answer comes from the site-protection gate, not from Identity: the session is left as it is.
+  const isJson = (res?.headers.get("content-type") ?? "").includes("json");
+  const t = res?.ok && isJson ? await res.json().catch(() => null) : null;
+  if (t?.access_token) {
+    setCookie("nf_jwt", t.access_token);
+    if (t.refresh_token) setCookie("nf_refresh", t.refresh_token);
+  } else if (res && isJson && (res.status === 400 || res.status === 401) && cookie("nf_refresh") === refresh) {
+    // Refresh token rejected (and not just renewed meanwhile by an open dashboard tab): the session is over.
+    dropCookie("nf_jwt");
+    dropCookie("nf_refresh");
+  }
+}
+let renewing = null;
+const renewSession = () => (renewing ??= refreshIfNeeded().catch(() => {}).finally(() => (renewing = null)));
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fR = (x) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : `${Number(x) >= 0 ? "+" : ""}${Number(x).toFixed(3)}R`);
 const cls = (x) => (Number(x) > 0 ? "pos" : Number(x) < 0 ? "neg" : "");
@@ -118,6 +163,7 @@ async function runNow() {
   btn.disabled = true;
   msg.textContent = "Çalışıyor…";
   try {
+    await renewSession();
     const res = await fetch("/api/shadow/run", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     const j = await res.json().catch(() => ({}));
     msg.textContent = res.ok ? `Durum: ${j.run?.status ?? "?"}${j.run?.error ? ` — ${j.run.error}` : ""}` : j.error ?? `HTTP ${res.status}`;
@@ -131,8 +177,9 @@ async function runNow() {
 
 async function load() {
   try {
+    await renewSession();
     const res = await fetch("/api/shadow/report", { headers: { accept: "application/json" } });
-    if (res.status === 401) return (app.innerHTML = '<div class="panel">Giriş gerekli. <a href="/">Ana panelden</a> admin hesabıyla giriş yapıp bu sayfayı yenileyin.</div>');
+    if (res.status === 401) return (app.innerHTML = '<div class="panel">Giriş gerekli. <a href="/">Ana panelden</a> admin hesabıyla, bu sayfayı açtığınız tarayıcıda giriş yapıp sayfayı yenileyin. (iPhone\'da ana ekrana eklenen uygulama ile Safari ayrı oturum tutar.)</div>');
     if (res.status === 403) return (app.innerHTML = '<div class="panel warn">Bu sayfa yalnızca admin rolüne açıktır.</div>');
     const j = await res.json();
     if (!res.ok) return (app.innerHTML = `<div class="panel neg">${esc(j.error ?? `HTTP ${res.status}`)}</div>`);
