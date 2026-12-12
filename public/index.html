@@ -257,13 +257,13 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 
 </select>
 
-<button id="analyzeBtn">ANALİZ ET</button>
+<button id="analyzeBtn">YENİLE</button>
 
 </div>
 
-<div class="note" id="signalNote">Sinyaller yalnızca kapanmış mumlarla hesaplanır (EMA 50/200, MACD 12/26/9, Wilder RSI 14, hacim, ATR 14).</div>
+<div class="note" id="signalNote">Sinyaller tarayıcıda hesaplanmaz. Hepsi sunucudaki vadeli sinyal motorundan gelir; Telegram'a giden sinyallerle aynıdır. 8 piyasa (BTC, ETH, XRP, SOL, Altın, Gümüş, Nasdaq 100 / QQQ, S&amp;P 500 / SPY), yalnızca kapanmış mumlar.</div>
 
-<div id="signals">Analiz bekleniyor...</div>
+<div id="signals">Sinyaller yükleniyor...</div>
 
 </div>
 
@@ -297,9 +297,13 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 
 <div id="futReport" class="muted">Yükleniyor...</div>
 
+<h4>SİNYAL GEÇMİŞİ (KAPANAN VE SÜRESİ DOLAN SİNYALLER)</h4>
+
+<div class="row"><label for="futHistSymbol">Piyasa: </label><select id="futHistSymbol"><option value="">Tümü</option></select> <label for="futHistTf">Zaman dilimi: </label><select id="futHistTf"><option value="">Tümü</option><option value="15m">15 Dakika</option><option value="1h">1 Saat</option></select> <span class="muted" id="futHistCount"></span></div>
+
 <div class="scroll"><table class="compact">
 
-<thead><tr><th>Sinyal zamanı</th><th>Coin</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">TP1 / TP2 / TP3</th><th>Sonuç</th><th class="num">R</th><th class="num">Fiyat %</th></tr></thead>
+<thead><tr><th>Sinyal zamanı</th><th>Piyasa</th><th>TF</th><th>Yön</th><th class="num">Giriş</th><th class="num">Stop</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net</th><th>Geçerlilik bitişi</th><th>Kapanış</th><th class="num">Çıkış</th><th>Sonuç</th><th class="num">R</th><th class="num">Fiyat %</th></tr></thead>
 
 <tbody id="futRows"></tbody>
 
@@ -416,7 +420,8 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 
 <div class="panel" data-feature="performance">
 
-<h2 data-i18n="sec.performance">SİNYAL PERFORMANSI</h2>
+<h2 data-i18n="sec.performance">SPOT SİNYAL PERFORMANSI — AYRI KAYIT</h2>
+<div class="note warn" id="spotPerfNote"><b>Bu bölüm ayrı bir spot kaydıdır.</b> Sunucudaki spot toplayıcısının sinyallerini gösterir. Bu sinyaller Telegram'a gönderilmez ve AI Sinyal Merkezi ile Vadeli Sinyaller bölümündeki vadeli motorla aynı değildir. Bu sonuçlar kârlılık kanıtı değildir.</div>
 
 <div id="perfStats" class="muted">Sinyal geçmişi yükleniyor...</div>
 
@@ -576,6 +581,8 @@ import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABE
 
 import { marketTitle } from "./js/markets.js";
 
+import { signalCenterHtml, historyHtml, historyRows } from "./js/signal-center.js";
+
 import { CHECK_STATUS_TR, GRADE_TR } from "./js/signal-quality.js";
 
 import { FEATURES, PLANS, PLAN_ORDER } from "./js/plans.js";
@@ -727,37 +734,19 @@ function analyzeAll(){return refreshAnalysis(true)}
 
 window.analyzeAll=analyzeAll;
 
-function signalCard(x,s,tf){
-if(!x||x.error)return `<div class="card">${s}: Veri alınamadı</div>`;
-const color=x.direction==="LONG"?"green":x.direction==="SHORT"?"red":"";
-const lv=x.levels;
-const levels=lv?`
-<tr><td>Stop Loss (ATR)</td><td>${fmtPrice(lv.sl)}</td></tr>
-<tr><td>Hedef 1 (1R)</td><td>${fmtPrice(lv.tp1)}</td></tr>
-<tr><td>Hedef 2 (2R)</td><td>${fmtPrice(lv.tp2)}</td></tr>
-<tr><td>Hedef 3 (3R)</td><td>${fmtPrice(lv.tp3)}</td></tr>`
-:`<tr><td colspan="2" class="muted">BEKLE — işlem seviyesi yok</td></tr>`;
-return `<div class="card">
-<h3>${s} / USDT <small>· ${tf}</small></h3>
-<div class="signal ${color}">${x.direction}</div>
-<table class="compact">
-<tr><td>Kapanış (giriş)</td><td>${fmtPrice(x.entry)}</td></tr>
-<tr><td>EMA 50 / 200</td><td>${fmtPrice(x.e50)} / ${fmtPrice(x.e200)}</td></tr>
-<tr><td>RSI 14 (Wilder)</td><td>${x.rsi.toFixed(2)}</td></tr>
-<tr><td>MACD / Sinyal</td><td>${x.macd.line.toPrecision(4)} / ${x.macd.signal.toPrecision(4)}</td></tr>
-<tr><td>ATR 14</td><td>${fmtPrice(x.atr)}</td></tr>
-<tr><td>Hacim kontrolü</td><td>${x.volOK?"Olumlu":"Zayıf"}</td></tr>
-${levels}
-</table>
-<div class="note">Mum kapanışı: ${dateTR(x.candleCloseTime+1)}</div>
-</div>`;
+// AI SİNYAL MERKEZİ: shows the server's futures signal engine (the same signals Telegram sends).
+// Nothing is recalculated in the browser; the spot analysis above only feeds the indicator table and whale pressure.
+let futView=null,futLoaded=false;
+function renderSignals(){
+$("signals").innerHTML=futView?signalCenterHtml(futView,$("timeframe").value,{esc,dateTR}):futLoaded?signalCenterHtml(null,$("timeframe").value):"Sinyaller yükleniyor...";
 }
 
-function renderSignals(){
-const tf=$("timeframe").value;
-const box=$("signals");
-if(!Object.keys(analysis[tf]).length){box.textContent="Analiz bekleniyor...";return}
-box.innerHTML=`<div class="cards">${symbols.map(s=>signalCard(analysis[tf][s],s,tf)).join("")}</div>`;
+function renderFutHistory(){
+if(!futView)return;
+const filter={symbol:$("futHistSymbol").value,tf:$("futHistTf").value};
+const all=futView.history||[];
+$("futRows").innerHTML=historyHtml(all,filter,{esc,dateTR});
+$("futHistCount").textContent=`${historyRows(all,filter).length} / ${all.length} kayıt (sunucudaki son ${all.length} kapanan sinyal)`;
 }
 
 function renderIndicators(){
@@ -771,7 +760,7 @@ row("MACD 12/26/9",x=>`<span class="${x.macd.line>x.macd.signal?"green":"red"}">
 row("RSI 14",x=>x.rsi.toFixed(2))+
 row("ATR 14",x=>fmtPrice(x.atr))+
 row("Hacim",x=>x.volOK?"Olumlu":"Zayıf")+
-row("Sinyal",x=>`<b class="${x.direction==="LONG"?"green":x.direction==="SHORT"?"red":""}">${x.direction}</b>`);
+row("Spot teknik yön <small>(sinyal değildir; Telegram'a gitmez)</small>",x=>`<b class="${x.direction==="LONG"?"green":x.direction==="SHORT"?"red":""}">${x.direction}</b>`);
 $("indNote").textContent=`Zaman dilimi: ${tf} · kapanmış ${a.BTC?.candles??"—"} mum ile hesaplandı. MACD hücresi histogramı gösterir.`;
 }
 
@@ -1237,17 +1226,13 @@ $("futStats").innerHTML=st.overall.total?
 futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf)+auditNote(j.audit):
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
 $("futReport").innerHTML=futReport(j.report,j.calibration);
-$("futRows").innerHTML=(j.history||[]).slice(0,50).map(x=>`<tr>
-<td>${dateTR(x.time)}</td><td>${x.symbol}</td><td>${x.tf}</td>
-<td><span class="tag ${x.dir==="LONG"?"buy":"sell"}">${x.dir}</span></td>
-<td class="num">${fmtFut(x.symbol,x.entry)}</td><td class="num">${fmtFut(x.symbol,x.sl)}</td>
-<td class="num">${fmtFut(x.symbol,x.tp1)} / ${fmtFut(x.symbol,x.tp2)} / ${fmtFut(x.symbol,x.tp3)}</td>
-<td>${esc(STATUS_LABEL[x.status]||x.status)}</td>
-<td class="num ${rCls(x.r)}">${rTxt(x.r)}</td><td class="num ${rCls(x.r)}">${(x.pnlPct??0).toFixed(2)}</td>
-</tr>`).join("");
+futView=j;futLoaded=true;
+renderFutHistory();
+renderSignals();
 }catch(e){
 $("futDot").className="dot off";
 $("futSource").textContent="Vadeli sinyal servisine ulaşılamadı — sinyal gösterilmiyor";
+futView=null;futLoaded=true;renderSignals();
 }
 }
 
@@ -1798,7 +1783,10 @@ finally{btn.disabled=false}
 
 // ---------- Wiring ----------
 
-$("analyzeBtn").addEventListener("click",analyzeAll);
+$("analyzeBtn").addEventListener("click",()=>{if(can("signals"))loadFutures();analyzeAll()});
+for(const s of FUTURES_SYMBOLS)$("futHistSymbol").insertAdjacentHTML("beforeend",`<option value="${esc(s)}">${esc(marketTitle(s))}</option>`);
+$("futHistSymbol").addEventListener("change",renderFutHistory);
+$("futHistTf").addEventListener("change",renderFutHistory);
 
 $("timeframe").addEventListener("change",()=>{renderSignals();renderIndicators()});
 
