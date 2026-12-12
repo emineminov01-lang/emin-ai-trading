@@ -2,13 +2,15 @@
 // Every value comes from the server's futures signal engine (GET /api/futures). This is the same engine whose
 // new signals are sent to Telegram. Nothing is recalculated in the browser. No order is placed, and nothing is
 // written anywhere.
-import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, fmtFut, fmtRR, realRiskReward } from "./futures.js";
+import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, costR, fmtFut, fmtRR, realRiskReward } from "./futures.js";
 import { marketTitle } from "./markets.js";
+import { fmtDateTime } from "./time.js";
 
 const LEVEL_KEYS = ["entry", "sl", "tp1", "tp2", "tp3"];
 const hasLevels = (x) => !!x && LEVEL_KEYS.every((k) => Number.isFinite(x[k]));
 const defaultEsc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const defaultDate = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+// Amsterdam time (CET / CEST), like the rest of the panel.
+const defaultDate = (t) => fmtDateTime(t);
 const rText = (r) => (Number.isFinite(r) ? (r > 0 ? "+" : "") + r.toFixed(2) + "R" : "—");
 const rClass = (r) => (r > 0 ? "green" : r < 0 ? "red" : "");
 
@@ -18,6 +20,22 @@ export function rrValues(x) {
   if (real) return { kind: "net", values: real.net };
   if (Array.isArray(x?.rr) && x.rr.some(Number.isFinite)) return { kind: "brüt", values: x.rr };
   return null;
+}
+
+// "Maliyet riski yüksek": display only. Shown when the round-trip costs (fees + slippage) of a signal are at
+// least half of its initial risk, i.e. costs ≥ 0.5R. Uses the same cost model as the net R/R; it never changes
+// a signal, its levels, the strategy or Telegram.
+export const COST_WARNING_R = 0.5;
+export function costWarning(x) {
+  const c = costR(x);
+  const rr = realRiskReward(x);
+  if (!Number.isFinite(c) || !rr || c < COST_WARNING_R) return null;
+  return { costR: rr.costR, tp1Net: rr.net[0], stopNetR: rr.stopNetR, costPct: rr.costPct, riskPct: rr.riskPct };
+}
+export function costWarningHtml(x) {
+  const w = costWarning(x);
+  if (!w) return "";
+  return `<div class="note warn cost-warn"><b>Maliyet riski yüksek</b> · maliyet ${w.costR.toFixed(2)}R · TP1 net ${fmtRR(w.tp1Net)} · stop net ${rText(w.stopNetR)} <small>(komisyon + kayma %${w.costPct.toFixed(2)}, risk %${w.riskPct.toFixed(2)}; yalnızca bilgi, sinyal değiştirilmedi)</small></div>`;
 }
 
 // One row per market for the chosen timeframe. Order of precedence: an active (open) signal, then the
@@ -81,7 +99,7 @@ export function signalCenterHtml(view, tf, opts = {}) {
         ? `${date(r.time)}<br><small>${esc(VALIDITY_LABEL[tf] ?? "")} · ${date(r.validUntil)}'e kadar${Number.isFinite(r.validUntil) && now > r.validUntil ? ' · <span class="warn">süre doldu, takip güncelleniyor</span>' : ""}</small>`
         : "—";
       const note = x
-        ? r.active ? "Aktif sinyal (takipte)" : "Yeni sinyal"
+        ? (r.active ? "Aktif sinyal (takipte)" : "Yeni sinyal") + costWarningHtml(x)
         : `${esc(r.reasons[0] ?? "Koşullar sağlanmadı")}${r.reasons.length > 1 ? ` <small>(+${r.reasons.length - 1} neden)</small>` : ""}${r.checkedAt ? `<br><small>son kontrol ${date(r.checkedAt)}</small>` : ""}`;
       const stopLabel = x && r.stop !== x.sl ? `${fmtFut(r.symbol, r.stop)} <small>(ilk ${fmtFut(r.symbol, x.sl)})</small>` : x ? fmtFut(r.symbol, x.sl) : "—";
       return `<tr>
@@ -99,7 +117,7 @@ export function signalCenterHtml(view, tf, opts = {}) {
   return `${notProvenHtml(view.report)}
 <div class="note">Kaynak: sunucudaki vadeli sinyal motoru (Telegram'a giden sinyallerle aynı) · ${esc(src)} · ${tf === "15m" ? "15 dakika" : "1 saat"} · <span class="green">LONG ${count("LONG")}</span> · <span class="red">SHORT ${count("SHORT")}</span> · BEKLE ${count("BEKLE")}</div>
 <div class="scroll"><table class="compact">
-<thead><tr><th>Piyasa</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>Sinyal zamanı · geçerlilik</th><th>Not</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Not</th></tr></thead>
 <tbody>${body}</tbody>
 </table></div>`;
 }

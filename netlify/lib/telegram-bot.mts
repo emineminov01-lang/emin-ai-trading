@@ -80,6 +80,10 @@ export const PANEL_SEND_COOLDOWN_MS = 2 * 60 * 1000;
 // this (for example the collector or Telegram failed), it is not sent late with an outdated entry.
 export const MAX_NEW_SIGNAL_AGE_MS = 10 * 60_000;
 const MAX_SENT_KEYS = 1000;
+// Close catch-up: a stop / target / expiry whose close event was lost (for example the Telegram step of
+// that run failed after the futures record was already saved as closed) is caught up by a later run,
+// as an edit of the card already delivered. Only closes this recent are caught up; older ones are left alone.
+export const CLOSE_CATCHUP_MS = 6 * 3600_000;
 
 type TelegramState = {
   lastDir: Record<string, string>;
@@ -705,6 +709,31 @@ async function applyEdits(ctx: Ctx, latestById: Map<string, any>) {
   }
 }
 
+// Queues the edit of a delivered card whose close event never reached Telegram. Never sends a new message:
+// it only adds to pendingEdits, which edits the stored message ids (applyEdits). Exactly once: the same
+// "<id>:<status>" key as the normal close event is marked handled here, so neither path queues it again.
+// If the run fails before the state is saved, the next run queues it again; repeating an edit with the
+// same text is a no-op on Telegram ("message is not modified"), so the card changes once.
+export function catchUpCloseEdits(state: TelegramState, msgDoc: MessageDoc, records: any[] | null, now: number) {
+  const caught: string[] = [];
+  if (!PUSH_POLICY.editUpdates || !Array.isArray(records)) return caught;
+  const sentSet = new Set(state.sentFutures ?? []);
+  for (const rec of records) {
+    if (!rec?.id || !rec.status || rec.status === "OPEN") continue;
+    if (!Number.isFinite(rec.closedAt) || now - rec.closedAt > CLOSE_CATCHUP_MS || rec.closedAt - now > 60_000) continue;
+    const key = `${rec.id}:${rec.status}`;
+    if (sentSet.has(key) || state.pendingEdits[rec.id] || state.pendingNew[rec.id]) continue;
+    const m = msgDoc[rec.id];
+    // Only cards Telegram confirmed (a real message id), and only while no close edit has been applied yet.
+    if (!m || m.closedAt || !Object.values(m.chats ?? {}).some((id) => Number(id) > 0)) continue;
+    sentSet.add(key);
+    state.pendingEdits[rec.id] = { rec, attempts: 0, since: now, updatedAt: now };
+    caught.push(key);
+  }
+  if (caught.length) state.sentFutures = [...sentSet].slice(-MAX_SENT_KEYS);
+  return caught;
+}
+
 // Merges this run's state into the stored one (CAS), so a concurrent writer (webhook registration,
 // a deferred enqueue) is never overwritten.
 async function saveTgState(state: TelegramState, resolvedNew: Set<string>, resolvedEdits: Set<string>) {
@@ -737,7 +766,7 @@ async function lockWithWait<T>(fn: () => Promise<T>, tries = 3) {
 }
 
 // Runs the whole delivery (queued new cards, then queued edits) for one run.
-async function runDelivery(tg: TelegramClient, now: number, prepare: (state: TelegramState) => void, records: any[] | null) {
+async function runDelivery(tg: TelegramClient, now: number, prepare: (state: TelegramState) => void, records: any[] | null, catchUp = false) {
   return lockWithWait(async () => {
     const state = await readTgState();
     const before = { news: new Set(Object.keys(state.pendingNew)), edits: new Set(Object.keys(state.pendingEdits)) };
@@ -753,6 +782,9 @@ async function runDelivery(tg: TelegramClient, now: number, prepare: (state: Tel
       dropped: [],
     };
     const latestById = new Map<string, any>((records ?? []).map((r) => [r.id, r]));
+    // After this run's own events are queued (prepare), so a close seen in this run is never queued twice.
+    // Scheduled runs only: the dashboard button keeps delivering only waiting new cards.
+    const caughtUp = catchUp ? catchUpCloseEdits(state, ctx.msgDoc, records, now) : [];
     if (Object.keys(state.pendingNew).length || Object.keys(state.pendingEdits).length) {
       // Only authorized chats (owner + TELEGRAM_ALLOWED_CHAT_IDS) receive notifications.
       const subs = (await listSubscribers()).filter((sub) => isAuthorizedChat(sub.chatId));
@@ -767,7 +799,7 @@ async function runDelivery(tg: TelegramClient, now: number, prepare: (state: Tel
     await saveMessages(ctx);
     const resolvedNew = new Set([...before.news].filter((id) => !state.pendingNew[id]));
     const resolvedEdits = new Set([...before.edits, ...Object.keys(state.pendingEdits)].filter((id) => !state.pendingEdits[id]));
-    return { ctx, resolvedNew, resolvedEdits };
+    return { ctx, resolvedNew, resolvedEdits, caughtUp };
   });
 }
 
@@ -836,13 +868,15 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     if (summaryDue) state.lastSummaryCandle = hourCandle;
   };
 
-  const run = await runDelivery(tg, now, prepare, out.futures?.records ?? null);
+  const run = await runDelivery(tg, now, prepare, out.futures?.records ?? null, true);
   let counts: Ctx["counts"] = { sent: 0, failed: 0, removed: 0, edited: 0, editFailed: 0, retried: 0, uncertain: 0 };
   let dropped: string[] = [];
   let pending = 0;
   let deferred = false;
+  let caughtUp: string[] = [];
   if (run.locked) {
     const { ctx, resolvedNew, resolvedEdits } = run.value;
+    caughtUp = run.value.caughtUp;
     await saveTgState(ctx.state, resolvedNew, resolvedEdits);
     counts = ctx.counts;
     dropped = ctx.dropped;
@@ -860,6 +894,7 @@ export async function notifySubscribers(out: CollectorOutput, now = Date.now(), 
     signalChanges: changes.map((c) => `${c.key}:${c.prevDir}>${c.a.direction}`),
     futuresEvents: futEvents.map((e) => `${e.rec.symbol}-${e.rec.tf}:${e.type}`),
     futuresSkipped: [...futSkipped, ...dropped],
+    futuresCaughtUp: caughtUp,
     whaleTelegram: WHALE_TELEGRAM_ALERTS_ENABLED ? "enabled" : "disabled",
     whaleAlerts: screened.verified.length,
     whaleMessages: 0,
