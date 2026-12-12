@@ -1640,7 +1640,9 @@ ${caiCloseHtml(c)}
 <div class="cai-scores">
 ${statBox("Güven (tahmini)",s.confidence+"/100")}
 ${statBox("Formasyon uyumu",caiFormationScore(c))}
-${statBox("Trend yönü",`<span class="${trendCls(m.trend.direction)}">${TREND_TR[m.trend.direction]}</span> <small>${s.trend}</small>`)}
+${statBox("Trend yönü",`<span class="${trendCls(m.trend.direction)}">${TREND_TR[m.trend.direction]}</span>`)}
+${statBox("Gerçek trend skoru",Number.isFinite(m.trend.score)?(m.trend.score>0?"+":"")+m.trend.score.toFixed(2).replace(".",","):"—")}
+${statBox(`${esc(d.candidate)} adayıyla trend uyumu`,Number.isFinite(s.trend)?`<span class="${s.trend>0?"green":s.trend<0?"red":""}">${s.trend>0?"+":""}${s.trend}/100</span>`:"—")}
 ${statBox("Hacim onayı",s.volume>=100?'<span class="green">VAR</span>':s.volume>0?'<span class="warn">ZAYIF</span>':'<span class="red">YOK</span>')}
 ${statBox("Risk / ödül",s.riskReward??"—")}
 </div>
