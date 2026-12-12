@@ -140,7 +140,7 @@ test("panel: AI SİNYAL MERKEZİ reads the futures engine, never a browser-side 
   assert.match(fn, /signalCenterHtml\(futView/);
   assert.ok(!/analysis\[/.test(fn), "signal center must not use the browser spot analysis");
   assert.ok(!html.includes("function signalCard("), "old browser-side signal cards are removed");
-  assert.match(html, /import \{ signalCenterHtml, historyHtml, historyRows \} from "\.\/js\/signal-center\.js";/);
+  assert.match(html, /import \{ signalCenterHtml, historyHtml, historyRows, costWarningHtml \} from "\.\/js\/signal-center\.js";/);
   assert.match(html, /futView=j;futLoaded=true;\nrenderFutHistory\(\);\nrenderSignals\(\);/);
   assert.match(html, /Sinyaller tarayıcıda hesaplanmaz/);
   // The timeframe selector still offers 15m and 1h.
@@ -168,7 +168,7 @@ test("panel: spot performance is labelled as a separate log that is not sent to 
 test("signal-center module is display only: no network, no storage, no trading code", () => {
   const m = src("public/js/signal-center.js");
   const imports = [...m.matchAll(/from "([^"]+)"/g)].map((x) => x[1]).sort();
-  assert.deepEqual(imports, ["./futures.js", "./markets.js"]);
+  assert.deepEqual(imports, ["./futures.js", "./markets.js", "./time.js"]);
   assert.ok(!/fetch\(|XMLHttpRequest|WebSocket|localStorage|getStore|getDatabase|\/order|withdraw|sendMessage/i.test(m));
 });
 

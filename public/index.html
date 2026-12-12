@@ -225,6 +225,7 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 </div>
 
 <p><small id="updated">Piyasa verisi bekleniyor...</small></p>
+<p><small id="tzNote">Tüm saatler Amsterdam saatiyle gösterilir: kışın CET (UTC+1), yazın CEST (UTC+2). Telegram mesajları Türkiye saatini (TSİ) kullanır.</small></p>
 
 </div>
 
@@ -581,7 +582,10 @@ import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABE
 
 import { marketTitle } from "./js/markets.js";
 
-import { signalCenterHtml, historyHtml, historyRows } from "./js/signal-center.js";
+// Every panel time is shown in Amsterdam time (CET / CEST); stored timestamps stay UTC. Telegram keeps TSİ.
+import { fmtDateTime, fmtTime } from "./js/time.js";
+
+import { signalCenterHtml, historyHtml, historyRows, costWarningHtml } from "./js/signal-center.js";
 
 import { CHECK_STATUS_TR, GRADE_TR } from "./js/signal-quality.js";
 
@@ -617,9 +621,9 @@ const $=id=>document.getElementById(id);
 
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-const timeTR=t=>new Date(t).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const timeTR=t=>fmtTime(t,{seconds:true});
 
-const dateTR=t=>new Date(t).toLocaleString("tr-TR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+const dateTR=t=>fmtDateTime(t);
 
 // ---------- Binance REST with Binance Vision fallback ----------
 
@@ -680,7 +684,7 @@ const el=$(s+"-chg");
 el.textContent=(ch>=0?"▲ +":"▼ ")+ch.toFixed(2)+"% (24s)";
 el.className="chg "+(ch>=0?"green":"red");
 });
-$("updated").textContent="Son güncelleme: "+new Date().toLocaleTimeString("tr-TR")+" · Kaynak: "+REST_NAMES[restIdx];
+$("updated").textContent="Son güncelleme: "+timeTR(Date.now())+" · Kaynak: "+REST_NAMES[restIdx];
 }catch(e){
 $("updated").textContent="Piyasa verisi alınamadı.";
 }
@@ -1136,6 +1140,7 @@ const live=openR(open,price);
 return `<div class="card">${head}
 <div class="signal ${open.dir==="LONG"?"green":"red"}">${open.dir} <small>· AKTİF</small></div>
 ${futLevels(s,open,open.stop)}
+${costWarningHtml(open)}
 ${qualityBlock(open.quality,open)}
 ${reasons(open.reasons)}
 <div class="note">Sinyal: ${dateTR(open.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(open.validUntil)}'e kadar)${live!==null&&Number.isFinite(live)?` · Anlık: <span class="${rCls(live)}">${rTxt(live)}</span>`:""}</div>
@@ -1148,6 +1153,7 @@ const x=latest.signal;
 return `<div class="card">${head}
 <div class="signal ${x.dir==="LONG"?"green":"red"}">${x.dir}</div>
 ${futLevels(s,x)}
+${costWarningHtml(x)}
 ${qualityBlock(x.quality,x)}
 ${reasons(x.reasons)}
 <div class="note">Sinyal: ${dateTR(x.time)} · Geçerlilik: ${VALIDITY_LABEL[tf]} (${dateTR(x.validUntil)}'e kadar)${mode==="live"?" · canlı hesap (sunucu taraması henüz kaydetmedi)":""}</div>
@@ -1242,10 +1248,13 @@ let caiLoadedAt=0,caiLoading=null,caiRetry=null;
 // Vision AI request in progress ({key,seq,symbol,tf}). While it runs, the previous result of that coin /
 // timeframe is never shown as the new one (requirement: no old result used before the new one is complete).
 let caiPending=null,caiVisionSeq=0;
-// Times are shown in the device's time zone; Binance candles are UTC-aligned (15 dk / 1 saat).
-const TZ_LABEL=(()=>{try{const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;const off=-new Date().getTimezoneOffset();const p=n=>String(n).padStart(2,"0");return `${tz||"yerel saat"} (UTC${off>=0?"+":"-"}${p(Math.floor(Math.abs(off)/60))}:${p(Math.abs(off)%60)})`}catch(e){return "yerel saat"}})();
-const dateSecTR=t=>new Date(t).toLocaleString("tr-TR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
-const hmTR=t=>new Date(t).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit"});
+// Times are shown in Amsterdam time (CET / CEST, worked out per timestamp); Binance candles are UTC-aligned
+// (15 dk / 1 saat) and stored in UTC. Self-contained on purpose (same output as js/time.js, checked by tests).
+const caiAmsFmt=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Amsterdam",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+const caiAms=t=>{if(t===null||t===undefined||t==="")return null;const ms=Number(t);if(!Number.isFinite(ms))return null;const p=Object.fromEntries(caiAmsFmt.formatToParts(new Date(ms)).map(x=>[x.type,x.value]));const h=String(Number(p.hour)%24).padStart(2,"0");const off=Math.round((Date.UTC(+p.year,+p.month-1,+p.day,+h,+p.minute,+p.second)-Math.floor(ms/1000)*1000)/60000);return {...p,hour:h,off,z:off===120?"CEST":"CET"}};
+const TZ_LABEL=(()=>{const a=caiAms(Date.now());return a?`Amsterdam saati (${a.z}, UTC+${a.off/60})`:"Amsterdam saati"})();
+const dateSecTR=t=>{const a=caiAms(t);return a?`${a.day}.${a.month} ${a.hour}:${a.minute}:${a.second} ${a.z}`:"—"};
+const hmTR=t=>{const a=caiAms(t);return a?`${a.hour}:${a.minute} ${a.z}`:"—"};
 // How many closed candles the shown analysis is behind, measured now in the browser (0 = newest closed candle).
 function caiLag(c){
 const ms=TIMEFRAMES[c.tf];
@@ -1287,7 +1296,7 @@ const v=c.vision,m=c.math;
 return !!(v?.ok&&m&&v.schema>=2&&v.symbol===c.symbol&&v.tf===c.tf&&v.candleOpenTime===m.openTime&&v.candleCloseTime===m.closeTime);
 }
 const caiIsPending=c=>!!(caiPending&&caiPending.key===c.key);
-const hmsTR=t=>new Date(t).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const hmsTR=t=>{const a=caiAms(t);return a?`${a.hour}:${a.minute}:${a.second} ${a.z}`:"—"};
 // Start, end and close time of an analysed candle (Binance: end = last millisecond, close = end + 1 ms).
 function caiCandleTimes(open,tf,close){
 if(!Number.isFinite(open))return "—";
@@ -1341,8 +1350,8 @@ const e=c.signal?.engine;
 if(sig.status==="RR"&&e&&e.status!=="UNVERIFIED"&&caiBound(c)&&caiLag(c)===0)return {status:e.status,label:e.label,reasons:e.reasons||[]};
 return {status:"UNVERIFIED",label:"DOĞRULAMA YOK",reasons:sig.reasons};
 }
-// Candle close times are kept in UTC (epoch ms / ISO); the panel shows them in UTC and in local time.
-const utcTR=t=>Number.isFinite(t)?new Date(t).toISOString().slice(0,16).replace("T"," ")+" UTC":"—";
+// Candle close times are kept in UTC (epoch ms / ISO); the panel shows them in Amsterdam time with the year.
+const amsFullTR=t=>{const a=caiAms(t);return a?`${a.year}-${a.month}-${a.day} ${a.hour}:${a.minute} ${a.z}`:"—"};
 // Same coin, same timeframe and same candle close time for the math engine and the Vision AI?
 function caiCloseCheck(c){
 const m=c.math,v=c.vision;
@@ -1352,13 +1361,13 @@ const r=[];
 if((m.symbol&&m.symbol!==c.symbol)||v.symbol!==c.symbol)r.push(`coin farklı: matematik ${m.symbol||c.symbol}, görsel AI ${v.symbol||"—"}`);
 if((m.tf&&m.tf!==c.tf)||v.tf!==c.tf)r.push(`zaman dilimi farklı: matematik ${m.tf||c.tf}, görsel AI ${v.tf||"—"}`);
 if(!Number.isFinite(v.candleCloseTime)||!Number.isFinite(m.closeTime))r.push("mum kapanış zamanı eksik; karşılaştırılamadı");
-else if(v.candleCloseTime!==m.closeTime||v.candleOpenTime!==m.openTime)r.push(`kapanış zamanı farklı: matematik ${utcTR(m.closeTime+1)}, görsel AI ${utcTR(v.candleCloseTime+1)}`);
+else if(v.candleCloseTime!==m.closeTime||v.candleOpenTime!==m.openTime)r.push(`kapanış zamanı farklı: matematik ${amsFullTR(m.closeTime+1)}, görsel AI ${amsFullTR(v.candleCloseTime+1)}`);
 return r.length?{status:"MISMATCH",label:"UYUŞMAZLIK",reasons:r}:{status:"MATCHED",label:"EŞLEŞTİ",reasons:[]};
 }
 function caiCloseHtml(c){
 const m=c.math,v=c.vision,k=caiCloseCheck(c),e=caiEngine(c);
-const row=(who,sym,tf,close)=>`<tr><td>${who}</td><td>${esc(sym||"—")} · ${esc(tf||"—")} · ${Number.isFinite(close)?`kapanış <b>${utcTR(close+1)}</b> <small>(${dateTR(close+1)} ${esc(TZ_LABEL)})</small>`:"—"}</td></tr>`;
-return `<div class="note"><b>Mum kapanış zamanı</b> · saatler UTC olarak saklanır</div>
+const row=(who,sym,tf,close)=>`<tr><td>${who}</td><td>${esc(sym||"—")} · ${esc(tf||"—")} · ${Number.isFinite(close)?`kapanış <b>${amsFullTR(close+1)}</b>`:"—"}</td></tr>`;
+return `<div class="note"><b>Mum kapanış zamanı</b> · saatler Amsterdam saatiyle (CET/CEST) gösterilir; kayıtlar UTC olarak saklanır</div>
 <table class="compact kv">
 ${row("Matematik motoru",m.symbol||c.symbol,m.tf||c.tf,m.closeTime)}
 ${v?.ok?row("Görsel AI",v.symbol,v.tf,v.candleCloseTime):'<tr><td>Görsel AI</td><td class="muted">ANALİZ YOK</td></tr>'}
