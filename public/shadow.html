@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>EMIN AI TRADING — Gölge Motor (Admin)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d0b;color:#e8f5ed;font-family:Arial,sans-serif}
+header{padding:22px;background:#101b15;border-bottom:1px solid #21432d}
+h1{color:#39e879;margin:0;font-size:24px}
+header p{color:#9bb5a3;margin:6px 0 0}
+.badge{display:inline-block;margin-top:10px;padding:4px 10px;border:1px solid #e8b339;border-radius:20px;color:#e8b339;font-size:12px;letter-spacing:.5px}
+main{padding:16px;max-width:1100px;margin:auto}
+.panel{background:#111c16;border:1px solid #244832;border-radius:12px;padding:17px;margin-bottom:15px}
+h2{font-size:18px;color:#39e879;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#0c1510;border:1px solid #1f3b29;border-radius:10px;padding:12px}
+.stat b{display:block;font-size:20px;margin-top:4px}
+.muted{color:#9bb5a3;font-size:13px}
+.pos{color:#39e879}.neg{color:#ff6b6b}.warn{color:#e8b339}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #1f3b29;vertical-align:top}
+th{color:#9bb5a3;font-weight:normal}
+.scroll{overflow-x:auto}
+button{background:#39e879;color:#06210f;border:0;border-radius:8px;padding:9px 14px;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+code{font-size:12px;word-break:break-all;color:#cde}
+a{color:#39e879}
+</style>
+</head>
+<body>
+<header>
+  <h1>Gölge Motor — Aday V1</h1>
+  <p>1 saatlik hedefsiz strateji · Binance USDⓈ-M herkese açık veri · yalnızca simülasyon</p>
+  <span class="badge">YALNIZCA ADMIN · EMİR GÖNDERİLMEZ · TELEGRAM'A YAZILMAZ</span>
+</header>
+<main id="app"><div class="panel muted">Yükleniyor…</div></main>
+<script type="module">
+const app = document.getElementById("app");
+const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const fR = (x) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : `${Number(x) >= 0 ? "+" : ""}${Number(x).toFixed(3)}R`);
+const cls = (x) => (Number(x) > 0 ? "pos" : Number(x) < 0 ? "neg" : "");
+const pct = (x) => (x === null || x === undefined ? "—" : `%${(Number(x) * 100).toFixed(1)}`);
+const dt = (t) => (Number.isFinite(Number(t)) && t ? new Date(Number(t)).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "—");
+const px = (x) => (Number.isFinite(Number(x)) ? Number(x).toPrecision(7) : "—");
+
+function stat(label, value, c = "") {
+  return `<div class="stat"><span class="muted">${esc(label)}</span><b class="${c}">${value}</b></div>`;
+}
+
+function render(r) {
+  const s = r.shadow.summary;
+  const b = r.baseline ?? {};
+  const bs = b.sinceShadow;
+  const counts = r.shadow.signalCounts ?? {};
+  app.innerHTML = `
+  <div class="panel">
+    <h2>Strateji ve sürüm</h2>
+    <p class="muted">${esc(r.notice)}</p>
+    <p>Sürüm <b>${esc(r.strategy.version)}</b> · kural hash'i <code>${esc(r.strategy.specHash)}</code>
+      ${r.strategy.hashOk ? '<span class="pos">✓ kayıtlı hash ile aynı</span>' : '<span class="neg">✗ KAYITLI HASH FARKLI — çalışma durduruldu</span>'}</p>
+    <p class="muted">Gölge takibin başlangıcı: ${dt(r.strategy.since)} · Referans geçmiş test (dondurulmuş veri ${esc(r.reference.dataFrom.slice(0, 10))} → ${esc(r.reference.dataTo.slice(0, 16))}):
+      ${r.reference.full.trades} işlem / ${fR(r.reference.full.avgNetR)}; 2022-12-15 sonrası ${r.reference.from20221215.trades} işlem / ${fR(r.reference.from20221215.avgNetR)}</p>
+    <button id="run">Gölge adımını şimdi çalıştır</button> <span id="runmsg" class="muted"></span>
+  </div>
+  <div class="panel">
+    <h2>Gölge sonuçları (yalnızca kapanmış işlemler)</h2>
+    <p class="${s.reliable ? "muted" : "warn"}">${esc(s.label)}</p>
+    <div class="grid">
+      ${stat("Kapanmış işlem", s.closed)}
+      ${stat("Ortalama net R", fR(s.avgNetR), cls(s.avgNetR))}
+      ${stat("Toplam net R", fR(s.sumNetR), cls(s.sumNetR))}
+      ${stat("Kazanma oranı", pct(s.winRate))}
+      ${stat("Ort. maliyet", fR(s.avgCostR === null ? null : -s.avgCostR))}
+      ${stat("Ort. fonlama", fR(s.avgFundingR), cls(s.avgFundingR))}
+      ${stat("Maks. düşüş", s.maxDrawdownR === null ? "—" : `${Number(s.maxDrawdownR).toFixed(2)}R`)}
+      ${stat("Açık pozisyon", r.shadow.open.length)}
+    </div>
+    <p class="muted">LONG ${s.LONG.n} / ${fR(s.LONG.avgNetR)} · SHORT ${s.SHORT.n} / ${fR(s.SHORT.avgNetR)} ·
+      ${Object.entries(s.bySymbol).map(([k, v]) => `${esc(k)} ${v.n} / ${fR(v.avgNetR)}`).join(" · ")} · çıkışlar ${esc(JSON.stringify(s.exits))}</p>
+    <p class="muted">Sinyaller: ${Object.entries(counts).map(([k, v]) => `${esc(k)} ${esc(v)}`).join(" · ") || "henüz yok"}</p>
+  </div>
+  <div class="panel">
+    <h2>Karşılaştırma: mevcut canlı 1h motoru (yalnızca okunur)</h2>
+    ${b.error ? `<p class="neg">${esc(b.error)}</p>` : `
+    <p class="muted">${esc(Object.values(b.rules ?? {}).join(" · "))}</p>
+    <div class="scroll"><table>
+      <tr><th></th><th>Kapanmış</th><th>Ort. net R</th><th>Toplam net R</th><th>Kazanma</th><th>LONG</th><th>SHORT</th></tr>
+      <tr><td>Gölge V1 (fonlama dahil)</td><td>${s.closed}</td><td class="${cls(s.avgNetR)}">${fR(s.avgNetR)}</td><td>${fR(s.sumNetR)}</td><td>${pct(s.winRate)}</td><td>${s.LONG.n} / ${fR(s.LONG.avgNetR)}</td><td>${s.SHORT.n} / ${fR(s.SHORT.avgNetR)}</td></tr>
+      ${bs ? `<tr><td>Canlı 1h, aynı dönem (fonlama yok)</td><td>${bs.closed ?? 0}</td><td class="${cls(bs.avgNetR)}">${fR(bs.avgNetR)}</td><td>${fR(bs.sumNetR)}</td><td>${pct(bs.winRate)}</td><td>${bs.LONG?.closed ?? 0} / ${fR(bs.LONG?.avgNetR)}</td><td>${bs.SHORT?.closed ?? 0} / ${fR(bs.SHORT?.avgNetR)}</td></tr>` : ""}
+      <tr><td>Canlı 1h, tüm kayıt (fonlama yok)</td><td>${b.all?.closed ?? 0}</td><td class="${cls(b.all?.avgNetR)}">${fR(b.all?.avgNetR)}</td><td>${fR(b.all?.sumNetR)}</td><td>${pct(b.all?.winRate)}</td><td>${b.all?.LONG?.closed ?? 0} / ${fR(b.all?.LONG?.avgNetR)}</td><td>${b.all?.SHORT?.closed ?? 0} / ${fR(b.all?.SHORT?.avgNetR)}</td></tr>
+    </table></div>`}
+  </div>
+  <div class="panel"><h2>Açık gölge pozisyonları</h2><div class="scroll"><table>
+    <tr><th>Kimlik</th><th>Yön</th><th>Giriş</th><th>Fiyat</th><th>Stop</th><th>Risk</th><th>4 ATR sınırı</th></tr>
+    ${r.shadow.open.map((t) => `<tr><td><code>${esc(t.id)}</code></td><td>${esc(t.dir)}</td><td>${dt(t.entryTime)}</td><td>${px(t.entry)}</td><td>${px(t.stop)}</td><td>${px(t.risk)}</td><td>${t.capped ? "evet" : "hayır"}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">Açık pozisyon yok</td></tr>'}
+  </table></div></div>
+  <div class="panel"><h2>Kapanmış gölge işlemleri (son 200)</h2><div class="scroll"><table>
+    <tr><th>Kimlik</th><th>Yön</th><th>Giriş</th><th>Çıkış</th><th>Neden</th><th>Brüt</th><th>Maliyet</th><th>Fonlama</th><th>Net</th></tr>
+    ${r.shadow.closed.map((t) => `<tr><td><code>${esc(t.id)}</code></td><td>${esc(t.dir)}</td><td>${dt(t.entryTime)}</td><td>${dt(t.exitTime)}</td><td>${esc(t.exitReason)}</td><td>${fR(t.grossR)}</td><td>${fR(-t.costR)}</td><td>${fR(t.fundingR)}</td><td class="${cls(t.netR)}">${fR(t.netR)}</td></tr>`).join("") || '<tr><td colspan="9" class="muted">Henüz kapanmış işlem yok</td></tr>'}
+  </table></div></div>
+  <div class="panel"><h2>Son sinyaller</h2><div class="scroll"><table>
+    <tr><th>Mum</th><th>Sembol</th><th>Yön</th><th>Sonuç</th><th>Gerekçe</th></tr>
+    ${r.shadow.signals.map((x) => `<tr><td>${dt(x.signalOpen)}</td><td>${esc(x.symbol)}</td><td>${esc(x.dir)}</td><td>${esc(x.outcome)}</td><td class="muted">${esc((x.reasons ?? []).join(" · ")) || ""}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">Henüz sinyal yok</td></tr>'}
+  </table></div></div>
+  <div class="panel"><h2>Çalışmalar</h2><div class="scroll"><table>
+    <tr><th>Başlangıç</th><th>Tetikleyici</th><th>Durum</th><th>Not</th></tr>
+    ${r.runs.map((x) => `<tr><td>${dt(x.startedAt)}</td><td>${esc(x.trigger)}</td><td class="${x.status === "OK" ? "pos" : x.status === "ERROR" ? "neg" : "warn"}">${esc(x.status)}</td><td class="muted">${esc(x.error ?? "")}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">Henüz çalışma yok</td></tr>'}
+  </table></div></div>`;
+  document.getElementById("run").onclick = runNow;
+}
+
+async function runNow() {
+  const btn = document.getElementById("run");
+  const msg = document.getElementById("runmsg");
+  btn.disabled = true;
+  msg.textContent = "Çalışıyor…";
+  try {
+    const res = await fetch("/api/shadow/run", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const j = await res.json().catch(() => ({}));
+    msg.textContent = res.ok ? `Durum: ${j.run?.status ?? "?"}${j.run?.error ? ` — ${j.run.error}` : ""}` : j.error ?? `HTTP ${res.status}`;
+    if (res.ok) setTimeout(load, 800);
+  } catch {
+    msg.textContent = "İstek gönderilemedi.";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function load() {
+  try {
+    const res = await fetch("/api/shadow/report", { headers: { accept: "application/json" } });
+    if (res.status === 401) return (app.innerHTML = '<div class="panel">Giriş gerekli. <a href="/">Ana panelden</a> admin hesabıyla giriş yapıp bu sayfayı yenileyin.</div>');
+    if (res.status === 403) return (app.innerHTML = '<div class="panel warn">Bu sayfa yalnızca admin rolüne açıktır.</div>');
+    const j = await res.json();
+    if (!res.ok) return (app.innerHTML = `<div class="panel neg">${esc(j.error ?? `HTTP ${res.status}`)}</div>`);
+    render(j);
+  } catch {
+    app.innerHTML = '<div class="panel neg">Rapor alınamadı.</div>';
+  }
+}
+load();
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@
   "dependencies": {
     "@google/genai": "^1.52.0",
     "@netlify/blobs": "^11.1.12",
+    "@netlify/database": "^2.0.4",
     "@netlify/functions": "^6.1.2",
     "@netlify/identity": "^2.0.1"
   }
