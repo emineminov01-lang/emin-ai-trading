@@ -16,6 +16,7 @@ setShadowMarket({
   klines: async () => [],
   klinesFrom: async () => [],
   markKlines: async () => [],
+  markKlinesFrom: async () => [],
   funding: async () => [],
   source: () => "stub",
 });

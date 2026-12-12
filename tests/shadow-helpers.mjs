@@ -128,6 +128,13 @@ export function fixtureMarket(data, clock, { failSymbols = new Set() } = {}) {
       const { d, last } = upto(s);
       return d.marks.slice(Math.max(0, last - limit + 1), last + 1).map((m) => ({ ...m, closeTime: m.openTime + H - 1 }));
     },
+    async markKlinesFrom(s, startTime, limit) {
+      calls.push(["markKlinesFrom", s, startTime, limit]);
+      check(s);
+      const { d, last } = upto(s);
+      const i = Math.max(0, Math.ceil((startTime - d.candles[0].openTime) / H));
+      return d.marks.slice(i, Math.min(last + 1, i + limit)).map((m) => ({ ...m, closeTime: m.openTime + H - 1 }));
+    },
     async funding(s, startTime) {
       calls.push(["funding", s, startTime]);
       check(s);

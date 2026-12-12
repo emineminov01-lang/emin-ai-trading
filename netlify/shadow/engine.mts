@@ -12,6 +12,7 @@ import { SPEC } from "./spec.mts";
 
 export const H = SPEC.intervalMs;
 export const W = SPEC.indicatorWindow;
+export const FIRST_SIGNAL_INDEX = W;
 
 export type Candle = { openTime: number; open: number; high: number; low: number; close: number; volume: number; closeTime: number; takerBuyBase?: number; takerBuyQuote?: number; quoteVolume?: number };
 export type MarkCandle = { openTime: number; open: number; close: number };
@@ -90,15 +91,18 @@ export function stopLevel(c: Candle[], i: number, dir: Dir, atr: number) {
   return swing - sd * SPEC.stop.bufferAtr * atr;
 }
 
-// RR_OK (the verified live definition, with the candidate's risk): the nearest of the 3 nearest levels on the signal's
-// side that has ≥ 2 touches must be at least 1.0 × risk away from the signal close. No such level → pass.
+// RR_OK (the verified live definition, with the candidate's risk): of the 3 NEAREST levels on the signal's side, the
+// nearest one with ≥ 2 touches must be at least 1.0 × risk away from the signal close. A strong level that is not among
+// the 3 nearest is never used. No such level → pass. The 3-level limit is applied here, not left to the caller.
 export function rrCheck(dir: Dir, close: number, atr: number, level: number, levels: { res: any[]; sup: any[] }) {
   const sd = dir === "LONG" ? 1 : -1;
   let risk = sd * (close - level);
   if (risk > SPEC.stop.maxAtr * atr) risk = SPEC.stop.maxAtr * atr;
-  const opp = (sd === 1 ? levels.res : levels.sup)
-    .filter((l) => l.t >= SPEC.checks.rrOk.minTouches && sd * (l.p - close) > 0)
-    .sort((a, b) => Math.abs(a.p - close) - Math.abs(b.p - close))[0];
+  const nearest = (sd === 1 ? levels.res : levels.sup)
+    .filter((l) => sd * (l.p - close) > 0)
+    .sort((a, b) => Math.abs(a.p - close) - Math.abs(b.p - close))
+    .slice(0, SPEC.checks.rrOk.nearestLevels);
+  const opp = nearest.find((l) => l.t >= SPEC.checks.rrOk.minTouches);
   const effRR = opp && risk > 0 ? Math.abs(opp.p - close) / risk : null;
   return { ok: !(effRR !== null && effRR < SPEC.checks.rrOk.minRR), effRR, level: opp ? opp.p : null };
 }
@@ -156,8 +160,10 @@ export function processCandle(ctx: Ctx, k: number, pos: Position | null): { pos:
       pos = null;
     }
   }
+  // First judgeable signal candle: index W (= 999, the 1000th candle). Its own 999-candle window is 0…999 and the
+  // window of the previous candle (needed for "first appearance") is 0…998, the first complete one.
   const d = ctx.dir(k);
-  if ((d !== "LONG" && d !== "SHORT") || k < W) return { pos, events };
+  if ((d !== "LONG" && d !== "SHORT") || k < FIRST_SIGNAL_INDEX) return { pos, events };
   const prev = ctx.dir(k - 1);
   if (prev === null || prev === d) return { pos, events };
   const entry = ctx.entry(k);

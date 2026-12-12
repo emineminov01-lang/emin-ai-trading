@@ -6,13 +6,28 @@
 //    closed shadow positions, funding events, the cursor and the run record in the shadow_* tables.
 // A signal whose entry candle is already over when the run sees it is recorded as MISSED; no position is opened
 // retroactively (K8). Nothing is sent anywhere: no Telegram, no live records, no Blobs, no order.
-import { H, W, analysisCache, markLookup, processCandle, type Candle, type Funding, type Position } from "./engine.mts";
+import { FIRST_SIGNAL_INDEX, H, W, analysisCache, markLookup, processCandle, type Candle, type Funding, type Position } from "./engine.mts";
 import { shadowMarket, type MarketData } from "./market-data.mts";
 import { redact, shadowRepo, type RunRecord, type ShadowRepo, type ShadowTx } from "./repo.mts";
 import { SPEC, SPEC_HASH } from "./spec.mts";
 
 export const FETCH_LIMIT = 1500; // ≥ 999-candle window + about 20 days of catch-up
 export const FUNDING_LOOKBACK_MS = 72 * H;
+export const MAX_CATCHUP_PAGES = 12; // 12 × 1500 h ≈ 2 years of 1h candles
+
+// Pages of closed candles from `from` up to (not including) `until`, oldest first.
+async function pagesFrom(get: (start: number, limit: number) => Promise<any[]>, from: number, until: number, now: number) {
+  const out: any[] = [];
+  let start = from;
+  for (let p = 0; p < MAX_CATCHUP_PAGES && start < until; p++) {
+    const page = (await get(start, FETCH_LIMIT)).filter((c) => c.closeTime < now);
+    if (!page.length) break;
+    out.push(...page);
+    start = page[page.length - 1].openTime + H;
+    if (page.length < FETCH_LIMIT) break;
+  }
+  return out;
+}
 
 type Fetched = { symbol: string; candles: any[]; marks: any[]; funding: Funding[] } | { symbol: string; error: string };
 
@@ -32,7 +47,7 @@ export async function fetchMarket(market: MarketData, now: number): Promise<Fetc
 const byOpen = (list: any[]) => [...new Map(list.map((c) => [c.openTime, c])).values()].sort((a, b) => a.openTime - b.openTime);
 
 async function runSymbol(tx: ShadowTx, market: MarketData, f: Exclude<Fetched, { error: string }>, cursorIn: number | undefined, posIn: Position | null, now: number) {
-  const st = { candles: 0, signals: 0, opened: 0, closed: 0, missed: 0, notEvaluable: 0, error: null as string | null };
+  const st = { candles: 0, signals: 0, opened: 0, closed: 0, missed: 0, error: null as string | null };
   let closed: Candle[] = f.candles.filter((c) => c.closeTime < now);
   if (!closed.length) return { ...st, error: "kapanmış mum yok" };
   const last = closed[closed.length - 1];
@@ -41,16 +56,24 @@ async function runSymbol(tx: ShadowTx, market: MarketData, f: Exclude<Fetched, {
   let cursor = cursorIn ?? last.openTime - H; // first run: start with the newest closed candle
   let pos = posIn;
 
-  // Catch-up beyond the fetched window (long outage): read older candles from the open position / cursor.
-  const needFrom = Math.min(pos ? pos.entryTime : Infinity, cursor + H);
+  // Catch-up beyond the fetched window (long outage). The first candle still to process needs the W candles before it
+  // (its own 999-candle window and the previous candle's window), exactly like in the backtest; an open position needs
+  // its candles from the entry on. Candles and mark-price candles are read from there, page by page.
+  let markList = f.marks.filter((m) => m.closeTime < now);
+  const needFrom = Math.min(pos ? pos.entryTime : Infinity, cursor + H - W * H);
   if (needFrom < closed[0].openTime) {
-    const older = (await market.klinesFrom(f.symbol, needFrom, FETCH_LIMIT)).filter((c) => c.closeTime < now);
-    closed = byOpen([...older, ...closed]);
+    closed = byOpen([...(await pagesFrom((s, l) => market.klinesFrom(f.symbol, s, l), needFrom, closed[0].openTime, now)), ...closed]);
+    if (markList.length && needFrom < markList[0].openTime) {
+      markList = byOpen([...(await pagesFrom((s, l) => market.markKlinesFrom(f.symbol, s, l), needFrom, markList[0].openTime, now)), ...markList]);
+    }
     if (pos) funding = [...new Map([...(await market.funding(f.symbol, pos.entryTime)), ...funding].map((x) => [x.t, x])).values()].sort((a, b) => a.t - b.t);
   }
   if (pos && pos.entryTime < closed[0].openTime) return { ...st, error: `açık pozisyon ${pos.id} için mum verisi yok; imleç ilerletilmedi` };
+  // Never judge a candle without its full history: stop without moving the cursor instead of skipping its signal.
+  const first = closed.findIndex((c) => c.openTime > cursor);
+  if (first !== -1 && first < FIRST_SIGNAL_INDEX) return { ...st, error: `işlenecek ilk mumdan önce ${FIRST_SIGNAL_INDEX} mum yok (${first}); imleç ilerletilmedi` };
 
-  const marks = markLookup(f.marks.filter((m) => m.closeTime < now));
+  const marks = markLookup(markList);
   const cache = analysisCache(closed);
   const ctx = {
     symbol: f.symbol,
@@ -69,7 +92,6 @@ async function runSymbol(tx: ShadowTx, market: MarketData, f: Exclude<Fetched, {
   for (let k = 0; k < closed.length; k++) {
     if (closed[k].openTime <= cursor) continue;
     st.candles++;
-    if (k < W) st.notEvaluable++;
     const r = processCandle(ctx, k, pos);
     pos = r.pos;
     for (const e of r.events) {

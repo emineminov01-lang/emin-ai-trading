@@ -27,6 +27,7 @@ export type MarketData = {
   klines: (symbol: string, limit: number) => Promise<any[]>;
   klinesFrom: (symbol: string, startTime: number, limit: number) => Promise<any[]>;
   markKlines: (symbol: string, limit: number) => Promise<any[]>;
+  markKlinesFrom: (symbol: string, startTime: number, limit: number) => Promise<any[]>;
   funding: (symbol: string, startTime: number) => Promise<Array<{ t: number; rate: number; mark: number | null }>>;
   source: () => string | null;
 };
@@ -71,6 +72,7 @@ export function createMarketData(fetchImpl: typeof fetch = fetch): MarketData {
     klines: (s, limit) => candles("/fapi/v1/klines", { symbol: `${s}USDT`, interval: "1h", limit }),
     klinesFrom: (s, startTime, limit) => candles("/fapi/v1/klines", { symbol: `${s}USDT`, interval: "1h", startTime, limit }),
     markKlines: (s, limit) => candles("/fapi/v1/markPriceKlines", { symbol: `${s}USDT`, interval: "1h", limit }),
+    markKlinesFrom: (s, startTime, limit) => candles("/fapi/v1/markPriceKlines", { symbol: `${s}USDT`, interval: "1h", startTime, limit }),
     async funding(s, startTime) {
       const raw = await get("/fapi/v1/fundingRate", { symbol: `${s}USDT`, startTime, limit: 1000 });
       if (!Array.isArray(raw)) throw new Error("invalid funding response");
