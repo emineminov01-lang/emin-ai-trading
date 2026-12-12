@@ -146,7 +146,7 @@ test("shadow run with only 999 closed candles (signal at index 998) does not jud
   const repo = memoryRepo();
   const clock = { now: trade.signalOpen + H + 2 * 60_000 };
   const r = await runShadow({ now: clock.now, market: fixtureMarket([shift(d, j - 998)], clock), repo });
-  assert.match(r.stats.symbols.BTC.error, /999 mum yok/);
+  assert.match(r.stats.symbols.BTC.error, /mum geçmişi eksik: .*imleç ilerletilmedi/);
   assert.equal(repo.db.cursor["V1|BTC"], undefined);
   assert.deepEqual(Object.keys(repo.db.signals), []);
 });

@@ -15,18 +15,46 @@ export const FETCH_LIMIT = 1500; // ≥ 999-candle window + about 20 days of cat
 export const FUNDING_LOOKBACK_MS = 72 * H;
 export const MAX_CATCHUP_PAGES = 12; // 12 × 1500 h ≈ 2 years of 1h candles
 
-// Pages of closed candles from `from` up to (not including) `until`, oldest first.
-async function pagesFrom(get: (start: number, limit: number) => Promise<any[]>, from: number, until: number, now: number) {
-  const out: any[] = [];
+const iso = (t: number) => new Date(t).toISOString().slice(0, 16) + "Z";
+
+// Pages of closed candles from `from` up to (not including) `until`, oldest first. `complete` is true only when the
+// pages reach `until`: hitting MAX_CATCHUP_PAGES, an empty page or a short page before `until` leaves it false, and
+// the caller then refuses to process anything (the missing history is never skipped silently).
+export async function pagesFrom(get: (start: number, limit: number) => Promise<any[]>, from: number, until: number, now: number) {
+  const list: any[] = [];
   let start = from;
-  for (let p = 0; p < MAX_CATCHUP_PAGES && start < until; p++) {
-    const page = (await get(start, FETCH_LIMIT)).filter((c) => c.closeTime < now);
-    if (!page.length) break;
-    out.push(...page);
-    start = page[page.length - 1].openTime + H;
-    if (page.length < FETCH_LIMIT) break;
+  let pages = 0;
+  while (start < until) {
+    if (pages >= MAX_CATCHUP_PAGES) return { list, complete: false, reason: `${MAX_CATCHUP_PAGES} sayfa sınırına ulaşıldı, ${iso(start)} sonrası okunamadı` };
+    const page = await get(start, FETCH_LIMIT);
+    pages++;
+    const ok = page.filter((c) => c.closeTime < now && c.openTime < until);
+    if (!ok.length) return { list, complete: false, reason: `${iso(start)} sonrası geçmiş veri yok` };
+    list.push(...ok);
+    const next = Math.max(...ok.map((c) => c.openTime)) + H;
+    if (next <= start) return { list, complete: false, reason: `sırasız sayfa (${iso(start)})` };
+    start = next;
+    if (page.length < FETCH_LIMIT && start < until) return { list, complete: false, reason: `kısa sayfa, ${iso(start)} sonrası eksik` };
   }
-  return out;
+  return { list, complete: true, reason: null };
+}
+
+// The items of `list` with from ≤ openTime ≤ to, which must be exactly one per hour, in order, from `from` to `to`.
+// Returns the checked sequence, or the reason why it is not (missing, duplicate or out-of-order candle).
+export function hourlySequence(list: any[], from: number, to: number, what: string): { ok: true; seq: any[] } | { ok: false; reason: string } {
+  const seq = list.filter((c) => c.openTime >= from && c.openTime <= to);
+  for (let i = 1; i < seq.length; i++) {
+    if (seq[i].openTime <= seq[i - 1].openTime) return { ok: false, reason: `${what}: yinelenen veya sırasız mum (${iso(seq[i].openTime)})` };
+  }
+  let expect = from;
+  for (const c of seq) {
+    if (c.openTime !== expect) {
+      return { ok: false, reason: c.openTime < expect ? `${what}: yinelenen veya sırasız mum (${iso(c.openTime)})` : `${what}: eksik mum (${iso(expect)})` };
+    }
+    expect += H;
+  }
+  if (expect !== to + H) return { ok: false, reason: `${what}: eksik mum (${iso(expect)})` };
+  return { ok: true, seq };
 }
 
 type Fetched = { symbol: string; candles: any[]; marks: any[]; funding: Funding[] } | { symbol: string; error: string };
@@ -44,34 +72,60 @@ export async function fetchMarket(market: MarketData, now: number): Promise<Fetc
   );
 }
 
-const byOpen = (list: any[]) => [...new Map(list.map((c) => [c.openTime, c])).values()].sort((a, b) => a.openTime - b.openTime);
-
 async function runSymbol(tx: ShadowTx, market: MarketData, f: Exclude<Fetched, { error: string }>, cursorIn: number | undefined, posIn: Position | null, now: number) {
   const st = { candles: 0, signals: 0, opened: 0, closed: 0, missed: 0, error: null as string | null };
-  let closed: Candle[] = f.candles.filter((c) => c.closeTime < now);
-  if (!closed.length) return { ...st, error: "kapanmış mum yok" };
-  const last = closed[closed.length - 1];
-  const forming = f.candles.find((c) => c.openTime === last.openTime + H && c.closeTime >= now) ?? null;
+  const stop = (why: string) => ({ ...st, error: `${why}; imleç ilerletilmedi` });
+  const rawCandles = f.candles.filter((c) => c.closeTime < now);
+  if (!rawCandles.length) return { ...st, error: "kapanmış mum yok" };
+  const lastOpen = Math.max(...rawCandles.map((c) => c.openTime));
+  const forming = f.candles.find((c) => c.openTime === lastOpen + H && c.closeTime >= now) ?? null;
   let funding = f.funding.filter((x) => x.t <= now);
-  let cursor = cursorIn ?? last.openTime - H; // first run: start with the newest closed candle
+  let cursor = cursorIn ?? lastOpen - H; // first run: start with the newest closed candle
   let pos = posIn;
+  if (lastOpen <= cursor) {
+    // nothing new has closed: nothing is judged, the cursor stays
+    await tx.insertFunding(f.symbol, funding);
+    await tx.setCursor(SPEC.version, f.symbol, cursor);
+    return { ...st, cursor };
+  }
 
-  // Catch-up beyond the fetched window (long outage). The first candle still to process needs the W candles before it
-  // (its own 999-candle window and the previous candle's window), exactly like in the backtest; an open position needs
-  // its candles from the entry on. Candles and mark-price candles are read from there, page by page.
-  let markList = f.marks.filter((m) => m.closeTime < now);
-  const needFrom = Math.min(pos ? pos.entryTime : Infinity, cursor + H - W * H);
-  if (needFrom < closed[0].openTime) {
-    closed = byOpen([...(await pagesFrom((s, l) => market.klinesFrom(f.symbol, s, l), needFrom, closed[0].openTime, now)), ...closed]);
-    if (markList.length && needFrom < markList[0].openTime) {
-      markList = byOpen([...(await pagesFrom((s, l) => market.markKlinesFrom(f.symbol, s, l), needFrom, markList[0].openTime, now)), ...markList]);
-    }
+  // Everything the candles to process need, exactly as in the backtest:
+  //   candles      from W candles before the first one to process (its own 999-candle window and the previous
+  //                candle's window) — or from the open position's entry when that is earlier — up to the newest
+  //   mark prices  the 999-candle mark window of every candle to process (and the hours of the open position, for the
+  //                funding mark fallback)
+  // Both are read page by page when they reach beyond the recent fetch, and both must be one candle per hour, in
+  // order, without a gap or a duplicate. Otherwise the symbol is not processed and its cursor does not move.
+  const firstOpen = cursor + H;
+  const candleFrom = Math.min(pos ? pos.entryTime : Infinity, firstOpen - W * H);
+  const markFrom = Math.min(pos ? pos.entryTime : Infinity, firstOpen - (W - 1) * H);
+
+  let candleList = rawCandles;
+  const recentFrom = Math.min(...rawCandles.map((c) => c.openTime));
+  if (candleFrom < recentFrom) {
+    const older = await pagesFrom((s, l) => market.klinesFrom(f.symbol, s, l), candleFrom, recentFrom, now);
+    if (!older.complete) return stop(`mum geçmişi eksik: ${older.reason}`);
+    candleList = [...older.list, ...rawCandles];
     if (pos) funding = [...new Map([...(await market.funding(f.symbol, pos.entryTime)), ...funding].map((x) => [x.t, x])).values()].sort((a, b) => a.t - b.t);
   }
-  if (pos && pos.entryTime < closed[0].openTime) return { ...st, error: `açık pozisyon ${pos.id} için mum verisi yok; imleç ilerletilmedi` };
-  // Never judge a candle without its full history: stop without moving the cursor instead of skipping its signal.
+  const candles = hourlySequence(candleList, candleFrom, lastOpen, "mum");
+  if (!candles.ok) return stop(candles.reason);
+
+  let markRaw = f.marks.filter((m) => m.closeTime < now);
+  const markRecentFrom = markRaw.length ? Math.min(...markRaw.map((m) => m.openTime)) : lastOpen + H;
+  if (markFrom < markRecentFrom) {
+    const older = await pagesFrom((s, l) => market.markKlinesFrom(f.symbol, s, l), markFrom, markRecentFrom, now);
+    if (!older.complete) return stop(`mark-price geçmişi eksik: ${older.reason}`);
+    markRaw = [...older.list, ...markRaw];
+  }
+  const markSeq = hourlySequence(markRaw, markFrom, lastOpen, "mark-price");
+  if (!markSeq.ok) return stop(markSeq.reason);
+
+  const closed: Candle[] = candles.seq;
+  const markList = markSeq.seq;
+  // Defensive: never judge a candle without its full history.
   const first = closed.findIndex((c) => c.openTime > cursor);
-  if (first !== -1 && first < FIRST_SIGNAL_INDEX) return { ...st, error: `işlenecek ilk mumdan önce ${FIRST_SIGNAL_INDEX} mum yok (${first}); imleç ilerletilmedi` };
+  if (first < FIRST_SIGNAL_INDEX) return stop(`işlenecek ilk mumdan önce ${FIRST_SIGNAL_INDEX} mum yok (${first})`);
 
   const marks = markLookup(markList);
   const cache = analysisCache(closed);
