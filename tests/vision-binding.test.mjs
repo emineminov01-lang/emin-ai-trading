@@ -405,7 +405,7 @@ for (const tf of TFS) {
         const p1 = panel(view1);
         const c1 = view1.combos.find((c) => c.key === key);
         const row1 = cells(p1.caiRow(c1));
-        assert.match(row1.vision, /UYUŞMAZLIK · farklı mum: görsel AI \d\d:\d\d, matematik \d\d:\d\d kapanışlı · güncel değil/);
+        assert.match(row1.vision, /UYUŞMAZLIK · farklı mum: görsel AI \d\d:\d\d CES?T, matematik \d\d:\d\d CES?T kapanışlı · güncel değil/);
         assert.doesNotMatch(row1.vision, /<b class="(green|red)">(LONG|SHORT)<\/b>/, "old Vision AI bias not shown as current");
         // Karar: always BEKLE for a different candle, whatever the math engine proposes.
         assert.match(row1.karar, /^<span class="tag neutral">BEKLE<\/span>/);

@@ -18,6 +18,7 @@ import { PATTERN_LABEL, STATUS_TR, TREND_TR } from "../public/js/chart-patterns.
 import { ENGINE_STATE_TR, NOT_CALCULATED_TR, classifyFormations, formationScore, patternAgreement, verifyVisionPatterns } from "../public/js/chart-consensus.js";
 import { VISION_SCHEMA, bindVision, compareAnalyses, signalGate } from "../public/js/chart-vision.js";
 import { klineRows } from "./chart-helpers.mjs";
+import { fmtFull } from "../public/js/time.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (p) => readFileSync(join(here, "..", p), "utf8");
@@ -285,7 +286,7 @@ const modelFor = (a, extra = {}) => {
   return JSON.stringify({ trend: "UP", patterns: [], support: [], resistance: [], long_zone: null, short_zone: null, bias: "LONG", confidence: 60, summary: "test", last_close: a.close, last_candle: d > 0 ? "green" : d < 0 ? "red" : "doji", volume: "NORMAL", ...extra });
 };
 
-test("panel: candle close times of both engines in UTC, UYUŞMAZLIK for another close, engine state, HESAPLANMADI instead of %0", async () => {
+test("panel: candle close times of both engines in Amsterdam time (CET/CEST), UYUŞMAZLIK for another close, engine state, HESAPLANMADI instead of %0", async () => {
   await reset();
   const net = mockBinance();
   try {
@@ -298,12 +299,14 @@ test("panel: candle close times of both engines in UTC, UYUŞMAZLIK for another 
     const c = view.combos.find((x) => x.key === "SOL-1h");
     assert.ok(c.formationScore && c.formationScore.status);
     assert.ok(["AGREE", "DISAGREE", "UNVERIFIED"].includes(c.signal.engine.status));
-    const utc = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    const ams = (t) => fmtFull(t); // Amsterdam time with CET / CEST (stored values stay UTC)
     let p = panel(view);
     let out = detail(p, c);
-    assert.match(out, /Mum kapanış zamanı<\/b> · saatler UTC olarak saklanır/);
-    assert.ok(out.includes(`Matematik motoru</td><td>SOL · 1h · kapanış <b>${utc(c.math.closeTime + 1)}</b>`), "math close in UTC");
-    assert.ok(out.includes(`Görsel AI</td><td>SOL · 1h · kapanış <b>${utc(c.vision.candleCloseTime + 1)}</b>`), "vision close in UTC");
+    assert.match(out, /Mum kapanış zamanı<\/b> · saatler Amsterdam saatiyle \(CET\/CEST\) gösterilir; kayıtlar UTC olarak saklanır/);
+    assert.ok(out.includes(`Matematik motoru</td><td>SOL · 1h · kapanış <b>${ams(c.math.closeTime + 1)}</b></td>`), "math close in Amsterdam time");
+    assert.ok(out.includes(`Görsel AI</td><td>SOL · 1h · kapanış <b>${ams(c.vision.candleCloseTime + 1)}</b></td>`), "vision close in Amsterdam time");
+    assert.match(ams(c.math.closeTime + 1), / CES?T$/);
+    assert.doesNotMatch(out, / UTC<\/b>/);
     assert.match(out, /Coin \/ zaman dilimi \/ kapanış<\/td><td class="green"><b>EŞLEŞTİ<\/b>/);
     assert.match(out, /Motorların uyum durumu<\/td><td class="(green|red|warn)"><b>(UYUMLU|UYUŞMUYOR|DOĞRULAMA YOK)<\/b>/);
     assert.doesNotMatch(out, /undefined|NaN/);
@@ -338,7 +341,7 @@ test("panel: candle close times of both engines in UTC, UYUŞMAZLIK for another 
     p = panel(view);
     const k = p.caiCloseCheck(c);
     assert.equal(k.label, "UYUŞMAZLIK");
-    assert.ok(k.reasons.some((r) => r.includes(`matematik ${utc(c.math.closeTime + 1)}, görsel AI ${utc(c.vision.candleCloseTime + 1)}`)));
+    assert.ok(k.reasons.some((r) => r.includes(`matematik ${ams(c.math.closeTime + 1)}, görsel AI ${ams(c.vision.candleCloseTime + 1)}`)));
     assert.deepEqual([p.caiSignal(c).action, p.caiSignal(c).label, p.caiEngine(c).label], ["BEKLE", "UYUŞMAZLIK", "DOĞRULAMA YOK"]);
     // Other coin / timeframe → UYUŞMAZLIK.
     c.vision.candleOpenTime += MS["1h"];
