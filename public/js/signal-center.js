@@ -38,27 +38,54 @@ export function costWarningHtml(x) {
   return `<div class="note warn cost-warn"><b>Maliyet riski yüksek</b> · maliyet ${w.costR.toFixed(2)}R · TP1 net ${fmtRR(w.tp1Net)} · stop net ${rText(w.stopNetR)} <small>(komisyon + kayma %${w.costPct.toFixed(2)}, risk %${w.riskPct.toFixed(2)}; yalnızca bilgi, sinyal değiştirilmedi)</small></div>`;
 }
 
+// The engine evaluates each newly closed candle (collector every 5 minutes). An evaluation whose candle closed more
+// than one timeframe + this grace ago is out of date: it is never shown as a current LONG / SHORT.
+export const STALE_GRACE_MS = 15 * 60_000;
+const TIMEFRAMES = { "15m": 15 * 60_000, "1h": 60 * 60_000 }; // candle length (same as engine.js)
+export function isStale(candleCloseTime, tf, now) {
+  if (!Number.isFinite(now) || !Number.isFinite(candleCloseTime) || !TIMEFRAMES[tf]) return false;
+  return now - candleCloseTime > TIMEFRAMES[tf] + STALE_GRACE_MS;
+}
+
 // One row per market for the chosen timeframe. Order of precedence: an active (open) signal, then the
-// latest evaluation of the engine. Anything missing or incomplete is shown as BEKLE, never as a trade.
-export function signalCenterRows(view, tf, symbols = FUTURES_SYMBOLS) {
+// latest evaluation of the engine. Anything missing, incomplete, closed, expired or out of date is shown as
+// BEKLE, never as a trade. `now` (optional) enables the time checks (expiry, out-of-date data).
+// Every row also carries the engine's indicators of the latest closed candle (EMA 50/200, RSI, MACD, volume)
+// and when that evaluation was made. Display only: nothing is recalculated.
+export function signalCenterRows(view, tf, symbols = FUTURES_SYMBOLS, now = null) {
   const open = Array.isArray(view?.open) ? view.open : [];
+  const history = Array.isArray(view?.history) ? view.history : [];
   const latestAll = view?.latest ?? {};
+  const timed = Number.isFinite(now);
   return symbols.map((symbol) => {
-    const base = { symbol, tf, title: marketTitle(symbol) };
-    const rec = open.find((r) => r.symbol === symbol && r.tf === tf && (r.dir === "LONG" || r.dir === "SHORT"));
-    if (rec && hasLevels(rec)) {
-      return { ...base, state: rec.dir, kind: "open", active: true, levels: rec, stop: Number.isFinite(rec.stop) ? rec.stop : rec.sl, hits: rec.hits ?? [false, false, false], time: rec.time, validUntil: rec.validUntil, reasons: [] };
-    }
     const latest = latestAll[`${symbol}-${tf}`];
     const checkedAt = latest?.checkedAt ?? null;
-    if (!latest) return { ...base, state: "BEKLE", kind: "missing", active: false, levels: null, checkedAt, reasons: ["Henüz analiz edilmedi"] };
-    if (latest.state === "VERI_YOK") return { ...base, state: "BEKLE", kind: "nodata", active: false, levels: null, checkedAt, reasons: latest.reasons?.length ? latest.reasons : ["Veri eksik veya eski"] };
+    const indicators = latest?.analysis ?? latest?.signal?.analysis ?? null;
+    const candleCloseTime = latest?.analysis?.candleCloseTime ?? latest?.signal?.candleCloseTime ?? null;
+    const stale = timed && isStale(candleCloseTime ?? checkedAt, tf, now);
+    const base = { symbol, tf, title: marketTitle(symbol), checkedAt, candleCloseTime, indicators, stale };
+    const wait = (kind, reasons, extra = {}) => ({ ...base, state: "BEKLE", kind, active: false, levels: null, reasons, ...extra });
+    const rec = open.find((r) => r.symbol === symbol && r.tf === tf && (r.dir === "LONG" || r.dir === "SHORT"));
+    if (rec && hasLevels(rec)) {
+      const row = { ...base, state: rec.dir, kind: "open", active: true, levels: rec, stop: Number.isFinite(rec.stop) ? rec.stop : rec.sl, hits: rec.hits ?? [false, false, false], time: rec.time, validUntil: rec.validUntil, reasons: [] };
+      // Past its validity: the collector closes it at market on its next run. Not a current signal any more.
+      if (timed && Number.isFinite(rec.validUntil) && now > rec.validUntil) {
+        return { ...row, state: "BEKLE", kind: "expired", active: false, expiredDir: rec.dir, reasons: [`Son ${rec.dir} sinyalinin süresi doldu; güncel sinyal yok`] };
+      }
+      return row;
+    }
+    if (!latest) return wait("missing", ["Henüz analiz edilmedi"]);
+    if (latest.state === "VERI_YOK") return wait("nodata", latest.reasons?.length ? latest.reasons : ["Veri eksik veya eski"]);
     if (latest.state === "SIGNAL" && latest.signal && (latest.signal.dir === "LONG" || latest.signal.dir === "SHORT")) {
       const s = latest.signal;
-      if (!hasLevels(s)) return { ...base, state: "BEKLE", kind: "nodata", active: false, levels: null, checkedAt, reasons: ["Sinyal seviyeleri eksik; sinyal gösterilmez"] };
-      return { ...base, state: s.dir, kind: "signal", active: false, levels: s, stop: s.sl, hits: [false, false, false], time: s.time, validUntil: s.validUntil, checkedAt, reasons: [] };
+      if (!hasLevels(s)) return wait("nodata", ["Sinyal seviyeleri eksik; sinyal gösterilmez"]);
+      const closed = history.find((h) => h.id === s.id);
+      if (closed) return wait("closed", [`Son ${s.dir} sinyali kapandı (${STATUS_LABEL[closed.status] ?? closed.status}); güncel sinyal yok`]);
+      if (timed && Number.isFinite(s.validUntil) && now > s.validUntil) return wait("expired", [`Son ${s.dir} sinyalinin süresi doldu; güncel sinyal yok`]);
+      if (stale) return wait("stale", ["Sinyal verisi güncel değil; eski sinyal gösterilmez"]);
+      return { ...base, state: s.dir, kind: "signal", active: false, levels: s, stop: s.sl, hits: [false, false, false], time: s.time, validUntil: s.validUntil, reasons: [] };
     }
-    return { ...base, state: "BEKLE", kind: "wait", active: false, levels: null, checkedAt, candleCloseTime: latest.analysis?.candleCloseTime ?? null, reasons: latest.reasons ?? [] };
+    return wait("wait", latest.reasons ?? []);
   });
 }
 
@@ -83,13 +110,37 @@ function rrCell(x) {
 
 const tick = (hits, i) => (hits?.[i] ? ' <span class="hit">✓</span>' : "");
 
+// Signal center R/R: net values plus gross and the fee + slippage cost behind them (never hidden).
+function rrCostCell(x) {
+  const real = realRiskReward(x);
+  if (!real) return rrCell(x);
+  return `${real.net.map(fmtRR).join(" / ")}<br><small>brüt ${real.gross.map(fmtRR).join(" / ")} · komisyon + kayma %${real.costPct.toFixed(2)} = ${real.costR.toFixed(2)}R</small>`;
+}
+
+const num = (v) => Number.isFinite(v);
+// RSI, EMA 50/200, MACD and volume of the engine's latest closed candle, as computed on the server.
+export function indicatorCell(symbol, a) {
+  if (!a || ![a.e50, a.e200, a.rsi].every(num)) return '<span class="muted">—</span>';
+  const up = a.e50 > a.e200;
+  const macdOk = a.macd && num(a.macd.line) && num(a.macd.signal);
+  const macdUp = macdOk && a.macd.line > a.macd.signal;
+  const volX = num(a.volume) && a.avgVol > 0 ? a.volume / a.avgVol : null;
+  return [
+    `RSI ${a.rsi.toFixed(1)}`,
+    `EMA 50/200 <span class="${up ? "green" : "red"}">${fmtFut(symbol, a.e50)} ${up ? "&gt;" : "&lt;"} ${fmtFut(symbol, a.e200)}</span>`,
+    macdOk ? `MACD <span class="${macdUp ? "green" : "red"}">${a.macd.line.toPrecision(4)} ${macdUp ? "&gt;" : "&lt;"} ${a.macd.signal.toPrecision(4)}</span>` : "MACD —",
+    `Hacim ${volX === null ? "—" : `<span class="${volX >= 1 ? "green" : "muted"}">${volX.toFixed(2)}× ort.</span>`}`,
+  ].join("<br>");
+}
+
 // The AI SİNYAL MERKEZİ table: all markets for one timeframe.
 export function signalCenterHtml(view, tf, opts = {}) {
   const esc = opts.esc ?? defaultEsc;
   const date = opts.dateTR ?? defaultDate;
   const now = opts.now ?? Date.now();
   if (!view) return `<div class="note warn">Vadeli sinyal servisine ulaşılamadı. Sinyal gösterilmiyor.</div>`;
-  const rows = signalCenterRows(view, tf, opts.symbols);
+  const rows = signalCenterRows(view, tf, opts.symbols, now);
+  const tfLabel = tf === "15m" ? "15 dk" : tf === "1h" ? "1 saat" : tf;
   const count = (s) => rows.filter((r) => r.state === s).length;
   const src = view.mode === "stored" ? `son sunucu taraması ${date(view.lastRun)}` : "canlı hesaplandı (sunucu taraması henüz kaydetmedi)";
   const body = rows
@@ -98,18 +149,24 @@ export function signalCenterHtml(view, tf, opts = {}) {
       const when = x
         ? `${date(r.time)}<br><small>${esc(VALIDITY_LABEL[tf] ?? "")} · ${date(r.validUntil)}'e kadar${Number.isFinite(r.validUntil) && now > r.validUntil ? ' · <span class="warn">süre doldu, takip güncelleniyor</span>' : ""}</small>`
         : "—";
-      const note = x
+      const note = r.kind === "expired"
+        ? `${esc(r.reasons[0])}<br><small class="muted">son seviyeler yalnızca bilgi içindir; takip kapanışı güncelliyor</small>`
+        : x
         ? (r.active ? "Aktif sinyal (takipte)" : "Yeni sinyal") + costWarningHtml(x)
-        : `${esc(r.reasons[0] ?? "Koşullar sağlanmadı")}${r.reasons.length > 1 ? ` <small>(+${r.reasons.length - 1} neden)</small>` : ""}${r.checkedAt ? `<br><small>son kontrol ${date(r.checkedAt)}</small>` : ""}`;
+        : `${esc(r.reasons[0] ?? "Koşullar sağlanmadı")}${r.reasons.length > 1 ? ` <small>(+${r.reasons.length - 1} neden)</small>` : ""}`;
+      const updated = `${r.checkedAt ? date(r.checkedAt) : "—"}${Number.isFinite(r.candleCloseTime) ? `<br><small>mum kapanışı ${date(r.candleCloseTime + 1)}</small>` : ""}${r.stale ? '<br><small class="warn">güncel değil</small>' : ""}`;
       const stopLabel = x && r.stop !== x.sl ? `${fmtFut(r.symbol, r.stop)} <small>(ilk ${fmtFut(r.symbol, x.sl)})</small>` : x ? fmtFut(r.symbol, x.sl) : "—";
       return `<tr>
 <td>${esc(r.title)}</td>
+<td>${esc(tfLabel)}</td>
 <td>${stateTag(r)}</td>
 <td class="num">${x ? fmtFut(r.symbol, x.entry) : "—"}</td>
 <td class="num red">${stopLabel}</td>
 <td class="num">${x ? `${fmtFut(r.symbol, x.tp1)}${tick(r.hits, 0)} / ${fmtFut(r.symbol, x.tp2)}${tick(r.hits, 1)} / ${fmtFut(r.symbol, x.tp3)}${tick(r.hits, 2)}` : "—"}</td>
-<td class="num">${x ? rrCell(x) : "—"}</td>
+<td class="num">${x ? rrCostCell(x) : "—"}</td>
+<td><small>${indicatorCell(r.symbol, r.indicators)}</small></td>
 <td>${when}</td>
+<td>${updated}</td>
 <td>${note}</td>
 </tr>`;
     })
@@ -117,7 +174,7 @@ export function signalCenterHtml(view, tf, opts = {}) {
   return `${notProvenHtml(view.report)}
 <div class="note">Kaynak: sunucudaki vadeli sinyal motoru (Telegram'a giden sinyallerle aynı) · ${esc(src)} · ${tf === "15m" ? "15 dakika" : "1 saat"} · <span class="green">LONG ${count("LONG")}</span> · <span class="red">SHORT ${count("SHORT")}</span> · BEKLE ${count("BEKLE")}</div>
 <div class="scroll"><table class="compact">
-<thead><tr><th>Piyasa</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Not</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Zaman dilimi</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>RSI · EMA · MACD · Hacim (son kapanan mum)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Son güncelleme</th><th>Not</th></tr></thead>
 <tbody>${body}</tbody>
 </table></div>`;
 }

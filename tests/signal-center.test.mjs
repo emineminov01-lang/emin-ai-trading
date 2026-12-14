@@ -193,3 +193,67 @@ test("protected: Candidate V1 and KM3 V3 are not connected to the signal center"
   assert.ok(!/research\/km3|netlify\/shadow|shadow\/report|\/api\/shadow/.test(src("public/js/signal-center.js")));
   assert.ok(!/research\/km3/.test(m));
 });
+
+// ---------------------------------------------------------------------------
+// Panel binding: BTC / ETH / XRP / SOL, indicators, timeframe, last update, no stale signals
+// ---------------------------------------------------------------------------
+
+const CRYPTO = ["BTC", "ETH", "XRP", "SOL"];
+const ana = (over = {}) => ({ close: 100, e50: 101, e200: 99, rsi: 58.4, macd: { line: 0.5, signal: 0.2 }, atr: 1, volume: 150, avgVol: 100, candleCloseTime: T0 - 1, ...over });
+
+test("signal center: only BTC, ETH, XRP and SOL when asked; timeframe, indicators, costs and last update are shown", () => {
+  for (const tf of TFS) {
+    const latest = {
+      [`BTC-${tf}`]: { symbol: "BTC", tf, checkedAt: T0, state: "SIGNAL", analysis: ana(), signal: sig({ tf, candleCloseTime: T0 - 1 }) },
+      [`ETH-${tf}`]: { ...wait("ETH", tf), analysis: ana({ e50: 99, e200: 101, rsi: 41.2, macd: { line: -0.4, signal: -0.1 }, volume: 60 }) },
+    };
+    const html = signalCenterHtml(view({ latest }), tf, { now: T0, symbols: CRYPTO, dateTR: (t) => new Date(t).toISOString() });
+    assert.deepEqual(signalCenterRows(view({ latest }), tf, CRYPTO, T0).map((r) => r.symbol), CRYPTO);
+    for (const s of ["ALTIN", "GÜMÜŞ", "NASDAQ", "S&amp;P"]) assert.ok(!html.includes(s), `${s} must not be listed`);
+    assert.match(html, /<th>Zaman dilimi<\/th>/);
+    assert.match(html, /<th>Son güncelleme<\/th>/);
+    assert.equal((html.match(new RegExp(`<td>${tf === "15m" ? "15 dk" : "1 saat"}</td>`, "g")) || []).length, 4);
+    assert.match(html, /RSI 58\.4<br>EMA 50\/200 <span class="green">101\.00 &gt; 99\.00<\/span><br>MACD <span class="green">0\.5000 &gt; 0\.2000<\/span><br>Hacim <span class="green">1\.50× ort\./);
+    assert.match(html, /RSI 41\.2<br>EMA 50\/200 <span class="red">99\.00 &lt; 101\.00<\/span>.*Hacim <span class="muted">0\.60× ort\./s);
+    const rr = realRiskReward(sig());
+    assert.ok(html.includes(`brüt ${rr.gross.map(fmtRR).join(" / ")} · komisyon + kayma %${rr.costPct.toFixed(2)} = ${rr.costR.toFixed(2)}R`));
+    assert.ok(html.includes(new Date(T0).toISOString()), "last update time");
+    assert.ok(html.includes(`mum kapanışı ${new Date(T0).toISOString()}`));
+    assert.ok(!/NaN|undefined/.test(html));
+  }
+});
+
+test("signal center: closed, expired or out-of-date signals are shown as BEKLE, never as current LONG / SHORT", () => {
+  const tf = "15m";
+  const s = sig({ tf, candleCloseTime: T0 - 1 });
+  const latest = { [`BTC-${tf}`]: { symbol: "BTC", tf, checkedAt: T0, state: "SIGNAL", analysis: ana(), signal: s } };
+  // Already closed by the tracker (e.g. stop hit) → BEKLE with the reason.
+  const closed = signalCenterRows(view({ latest, history: [{ ...s, status: "SL" }] }), tf, CRYPTO, T0)[0];
+  assert.deepEqual([closed.state, closed.kind, closed.levels], ["BEKLE", "closed", null]);
+  assert.match(closed.reasons[0], /kapandı \(STOP\)/);
+  // Validity over → BEKLE.
+  const exp = signalCenterRows(view({ latest }), tf, CRYPTO, s.validUntil + 1)[0];
+  assert.deepEqual([exp.state, exp.kind], ["BEKLE", "expired"]);
+  // Evaluation older than one timeframe + grace → BEKLE, marked as not current.
+  const late = T0 + 15 * 60_000 + 15 * 60_000 + 1000;
+  const old = signalCenterRows(view({ latest }), tf, CRYPTO, late)[0];
+  assert.deepEqual([old.state, old.kind, old.stale], ["BEKLE", "stale", true]);
+  const html = signalCenterHtml(view({ latest }), tf, { now: late, symbols: CRYPTO });
+  assert.ok(!/tag buy">LONG/.test(html));
+  assert.match(html, /güncel değil/);
+  // Still current → LONG.
+  assert.equal(signalCenterRows(view({ latest }), tf, CRYPTO, T0 + 60_000)[0].state, "LONG");
+  // An open signal past its validity is no longer counted as active.
+  const open = [{ ...s, status: "OPEN", stop: 98, hits: [false, false, false] }];
+  const o = signalCenterRows(view({ open }), tf, CRYPTO, s.validUntil + 1)[0];
+  assert.deepEqual([o.state, o.active, o.kind], ["BEKLE", false, "expired"]);
+  assert.equal(signalCenterRows(view({ open }), tf, CRYPTO, T0)[0].state, "LONG");
+  // No evaluation at all → BEKLE.
+  assert.ok(signalCenterRows(view(), tf, CRYPTO, T0).every((r) => r.state === "BEKLE"));
+});
+
+test("panel: signal center shows BTC/ETH/XRP/SOL and refreshes from the server engine every minute", () => {
+  const html = src("public/index.html");
+  assert.match(html, /signalCenterHtml\(futView,\$\("timeframe"\)\.value,\{esc,dateTR,symbols:CRYPTO_FUTURES\}\)/);
+  assert.match(html, /if\(can\("signals"\)\)setInterval\(loadFutures,60000\);/);
+});

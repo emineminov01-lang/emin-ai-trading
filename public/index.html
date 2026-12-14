@@ -262,7 +262,7 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 
 </div>
 
-<div class="note" id="signalNote">Sinyaller tarayıcıda hesaplanmaz. Hepsi sunucudaki vadeli sinyal motorundan gelir; Telegram'a giden sinyallerle aynıdır. 8 piyasa (BTC, ETH, XRP, SOL, Altın, Gümüş, Nasdaq 100 / QQQ, S&amp;P 500 / SPY), yalnızca kapanmış mumlar.</div>
+<div class="note" id="signalNote">Sinyaller tarayıcıda hesaplanmaz. Hepsi sunucudaki vadeli sinyal motorundan gelir; Telegram'a giden sinyallerle aynıdır. BTC, ETH, XRP ve SOL, yalnızca kapanmış mumlar; panel her dakika yenilenir. Güncel sinyal yoksa (kapanmış, süresi dolmuş veya verisi eski sinyaller dahil) BEKLE gösterilir. R/R net değerleri komisyon ve kayma sonrasıdır. Diğer piyasalar aşağıdaki Vadeli Sinyaller bölümündedir.</div>
 
 <div id="signals">Sinyaller yükleniyor...</div>
 
@@ -578,7 +578,7 @@ groupTakerOrders, isWhale, toWhale, whaleKey, whalePressure, whaleSignal,
 fmtPrice, fmtUsd, SPOT_STATUS_LABEL
 } from "./js/engine.js";
 
-import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL, FUTURES_SYMBOLS, realRiskReward } from "./js/futures.js";
+import { fmtFut, fmtRR, openR, STATUS_LABEL, VALIDITY_LABEL, stopKind, EXIT_LABEL, FUTURES_SYMBOLS, CRYPTO_FUTURES, realRiskReward } from "./js/futures.js";
 
 import { marketTitle } from "./js/markets.js";
 
@@ -742,7 +742,7 @@ window.analyzeAll=analyzeAll;
 // Nothing is recalculated in the browser; the spot analysis above only feeds the indicator table and whale pressure.
 let futView=null,futLoaded=false;
 function renderSignals(){
-$("signals").innerHTML=futView?signalCenterHtml(futView,$("timeframe").value,{esc,dateTR}):futLoaded?signalCenterHtml(null,$("timeframe").value):"Sinyaller yükleniyor...";
+$("signals").innerHTML=futView?signalCenterHtml(futView,$("timeframe").value,{esc,dateTR,symbols:CRYPTO_FUTURES}):futLoaded?signalCenterHtml(null,$("timeframe").value):"Sinyaller yükleniyor...";
 }
 
 function renderFutHistory(){
@@ -1925,6 +1925,9 @@ if(can("performance"))loadPerformance();
 if(ADMIN){loadTelegram();loadBitvavo();loadSystem();loadMembers()}
 
 if(can("signals"))loadFutures();
+
+// Signal center stays current: re-read the server engine every minute (the API is CDN-cached for 30 s).
+if(can("signals"))setInterval(loadFutures,60000);
 
 if(can("chartAi")){loadChartAi();caiScheduleCandleTick();}
 
