@@ -96,9 +96,10 @@ test("the live system does not know the shadow engine: no live module, endpoint 
 
 test("migration: one additive file that only creates shadow_* tables and indexes", () => {
   const dir = "netlify/database/migrations";
-  const files = readdirSync(join(ROOT, dir));
-  assert.deepEqual(files, ["20261211233000_create-shadow-v1-tables.sql"]);
-  const sql = read(`${dir}/${files[0]}`).replace(/--.*$/gm, "");
+  const files = readdirSync(join(ROOT, dir)).sort();
+  // Besides the V1 file, only the separate additive V2-BE1 table may exist (checked in shadow-be1.test.mjs).
+  assert.deepEqual(files, ["20261211233000_create-shadow-v1-tables.sql", "20261214090000_create-shadow-be1-table.sql"]);
+  const sql = read(`${dir}/20261211233000_create-shadow-v1-tables.sql`).replace(/--.*$/gm, "");
   assert.ok(!/\b(DROP|ALTER|DELETE|UPDATE|TRUNCATE|INSERT|GRANT|REVOKE|RENAME|COPY|DO\s|CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER|EXTENSION|ROLE|SCHEMA|VIEW))\b/i.test(sql), "only CREATE TABLE / CREATE INDEX");
   const statements = sql.split(";").map((s) => s.trim()).filter(Boolean);
   assert.ok(statements.length >= 6);
