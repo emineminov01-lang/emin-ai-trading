@@ -5,14 +5,58 @@ import { dayKey, readJSON, writeJSON } from "./store.mts";
 
 const MAX_ERRORS_PER_DAY = 300;
 
-// Removes anything that looks like a token, key or credentialed URL before it is stored or shown.
+const MAX_MESSAGE_CHARS = 400;
+// Longer input is cut before masking so the regexes stay fast; the token at the cut is dropped,
+// because a secret split in half might no longer match any pattern.
+const MAX_SCAN_CHARS = 20_000;
+
+// Field names whose value is always hidden, in JSON ("password": "…"), key=value and "key: value" form.
+const SECRET_FIELD =
+  /(?<![\w.-])(\\?["'])?([\w.-]{0,40}?(?:passw(?:or)?d|pwd|passphrase|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|signature|credential|authorization|cookie|session[_-]?id)[\w.-]{0,40})\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\"[\s\S]*?\\"|(?:(?:bearer|basic|token|bot|digest)\s+)?[^\s,;&}\])"'<>]+)/gi;
+// Short names that are only hidden in key=value form (query strings, DSNs), so text such as
+// "key: signals/archive" stays readable.
+const SECRET_PARAM = /(?<![\w.-])(key|sig|pass|auth|user|username)=([^\s&#"'<>]+)/gi;
+
+function maskValue(value: string) {
+  if (value.startsWith('\\"')) return '\\"***\\"';
+  if (value.startsWith('"')) return '"***"';
+  if (value.startsWith("'")) return "'***'";
+  return "***";
+}
+
+// Removes anything that looks like a token, key, password or credentialed URL before it is stored
+// or shown. Masking runs on the full text first; only the masked text is shortened to 400 characters.
 export function redactText(v: unknown) {
-  return String(v ?? "")
-    .replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot***")
-    .replace(/\b(key|token|secret|signature|apikey|api_key)=([^&\s]+)/gi, "$1=***")
+  let s = String(v ?? "");
+  if (s.length > MAX_SCAN_CHARS) {
+    let i = MAX_SCAN_CHARS;
+    while (i > 0 && !/\s/.test(s[i - 1])) i--;
+    s = s.slice(0, i) + "…";
+  }
+  return s
+    // Private keys (PEM blocks, also JSON-escaped); an unterminated block is hidden to the end.
+    .replace(/-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z0-9 ]*PRIVATE KEY-----|$)/g, "***private-key***")
+    // Database connection URLs: user name and password.
+    .replace(/(?<![A-Za-z0-9+.-])((?:postgres(?:ql)?|mongodb(?:\+srv)?|mysql|mariadb|rediss?|amqps?):\/\/)[^\s@\/]*(?::[^\s@]*)?@/gi, "$1***@")
+    // Any other URL with credentials in it.
+    .replace(/(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,30}:\/\/)[^\s\/?#@]+@/g, "$1***@")
+    // JWTs.
+    .replace(/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, "***jwt***")
+    // Telegram bot tokens, in API URLs and bare.
+    .replace(/bot\d{5,12}:[A-Za-z0-9_-]{20,}/g, "bot***")
+    .replace(/(?<![\w])\d{6,12}:[A-Za-z0-9_-]{30,}/g, "***")
+    // Google API keys, OAuth access tokens and client secrets.
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "***")
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer ***")
-    .slice(0, 400);
+    .replace(/(?<![A-Za-z0-9])ya29\.[0-9A-Za-z_-]{20,}/g, "***")
+    .replace(/(?<![A-Za-z0-9])GOCSPX-[0-9A-Za-z_-]{10,}/g, "***")
+    // Common vendor tokens (GitHub, Slack, Stripe, OpenAI-style, AWS, Netlify).
+    .replace(/(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|nfp_[A-Za-z0-9]{20,})/g, "***")
+    // Bearer tokens anywhere in the text.
+    .replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]+/gi, "Bearer ***")
+    // Secret fields in JSON, query strings, environment assignments and plain text.
+    .replace(SECRET_FIELD, (_m, q = "", name, sep, value) => `${q}${name}${q}${sep}${maskValue(value)}`)
+    .replace(SECRET_PARAM, "$1=***")
+    .slice(0, MAX_MESSAGE_CHARS);
 }
 
 export async function logErrors(component: string, messages: unknown[], now = Date.now()) {
