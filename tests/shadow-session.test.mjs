@@ -69,6 +69,8 @@ async function openPage({ cookies, identity, users }) {
     const method = init.method ?? "GET";
     calls.push({ path, method, jwt: jar.get("nf_jwt") ?? null, body: init.body ? String(init.body) : null });
     if (path === "/.netlify/identity/token") return identity(new URLSearchParams(String(init.body)));
+    // read-only V1 / V2-BE1 comparison loaded after the report (no database in this test)
+    if (path === "/api/shadow/be1" && method === "GET") return Response.json({ note: "", v1: { trades: 0, winRate: null, avgNetR: null, totalNetR: 0, profitFactor: null, maxDrawdownR: 0 }, be1: { trades: 0, winRate: null, avgNetR: null, totalNetR: 0, profitFactor: null, maxDrawdownR: 0 } });
     assert.ok(path.startsWith("/api/shadow/report") && method === "GET", `unexpected request ${method} ${path}`);
     const token = jar.get("nf_jwt");
     const user = token && users[token] && JSON.parse(atob(token.split(".")[1])).exp > Date.now() / 1000 ? users[token] : null;
@@ -98,7 +100,8 @@ test("expired dashboard token: the page renews it in the browser first, then the
     },
     users: { [stale]: ADMIN, [fresh]: ADMIN },
   });
-  assert.deepEqual(calls.map((c) => c.path), ["/.netlify/identity/token", "/api/shadow/report"], "Identity renewal before the report call");
+  assert.deepEqual(calls.map((c) => c.path).filter((p) => p !== "/api/shadow/be1"), ["/.netlify/identity/token", "/api/shadow/report"], "Identity renewal before the report call");
+  for (const c of calls.filter((x) => x.path === "/api/shadow/be1")) assert.equal(c.jwt, fresh, "the V2-BE1 request carries the renewed token");
   assert.equal(calls[1].jwt, fresh, "the report request carries the renewed token");
   assert.equal(jar.get("nf_jwt"), fresh);
   assert.equal(jar.get("nf_refresh"), "r2");
@@ -110,7 +113,7 @@ test("expired dashboard token: the page renews it in the browser first, then the
 test("valid dashboard token: no renewal, the same session reaches the report directly", async () => {
   const token = jwt("admin", 3000);
   const { html, calls } = await openPage({ cookies: { nf_jwt: token, nf_refresh: "r1" }, identity: () => assert.fail("no renewal needed"), users: { [token]: ADMIN } });
-  assert.deepEqual(calls.map((c) => c.path), ["/api/shadow/report"]);
+  assert.deepEqual(calls.map((c) => c.path).filter((p) => p !== "/api/shadow/be1"), ["/api/shadow/report"]);
   assert.equal(calls[0].jwt, token);
   assert.match(html, /Strateji ve sürüm/);
 });
@@ -127,7 +130,7 @@ test("before the fix (no browser renewal) the same expired token reads as signed
 
 test("no session → 401 'Giriş gerekli' with a link to the dashboard sign-in; no Identity call", async () => {
   const { html, calls } = await openPage({ cookies: {}, identity: () => assert.fail("nothing to renew"), users: {} });
-  assert.deepEqual(calls.map((c) => c.path), ["/api/shadow/report"]);
+  assert.deepEqual(calls.map((c) => c.path).filter((p) => p !== "/api/shadow/be1"), ["/api/shadow/report"]);
   assert.match(html, /Giriş gerekli/);
   assert.match(html, /href="\/"/);
 });

@@ -153,8 +153,29 @@ function render(r) {
   <div class="panel"><h2>Çalışmalar</h2><div class="scroll"><table>
     <tr><th>Başlangıç</th><th>Tetikleyici</th><th>Durum</th><th>Not</th></tr>
     ${r.runs.map((x) => `<tr><td>${dt(x.startedAt)}</td><td>${esc(x.trigger)}</td><td class="${x.status === "OK" ? "pos" : x.status === "ERROR" ? "neg" : "warn"}">${esc(x.status)}</td><td class="muted">${esc(x.error ?? "")}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">Henüz çalışma yok</td></tr>'}
-  </table></div></div>`;
+  </table></div></div>
+  <div class="panel" id="be1"><h2>Aday V1 ve V2-BE1 (aynı girişler)</h2><p class="muted">Yükleniyor…</p></div>`;
   document.getElementById("run").onclick = runNow;
+  loadBE1();
+}
+
+// V2-BE1: the same V1 entries, only the exit differs (stop to entry at +1R). Read only.
+async function loadBE1() {
+  const el = document.getElementById("be1");
+  if (!el) return;
+  try {
+    const res = await fetch("/api/shadow/be1", { headers: { accept: "application/json" } });
+    const j = await res.json();
+    if (!res.ok) return (el.innerHTML = `<h2>Aday V1 ve V2-BE1</h2><p class="neg">${esc(j.error ?? `HTTP ${res.status}`)}</p>`);
+    const row = (name, x) => `<tr><td>${name}</td><td>${x.trades}</td><td>${x.winRate === null ? "—" : "%" + Math.round(x.winRate * 100)}</td><td class="${cls(x.avgNetR)}">${fR(x.avgNetR)}</td><td class="${cls(x.totalNetR)}">${fR(x.totalNetR)}</td><td>${x.profitFactor === null ? "—" : x.profitFactor.toFixed(2)}</td><td>${fR(-x.maxDrawdownR)}</td></tr>`;
+    const n = j.v1?.trades ?? 0;
+    el.innerHTML = `<h2>Aday V1 ve V2-BE1 (aynı girişler, ikisinde de kapanmış)</h2>
+    <p class="${n >= 300 ? "muted" : "warn"}">${n >= 300 ? "" : `YETERSİZ ÖRNEKLEM (${n} &lt; 300 kapanmış işlem; hedef 500). Kârlılık veya fark iddia edilmez.`} ${esc(j.note)}</p>
+    <div class="scroll"><table><tr><th>Sistem</th><th>İşlem</th><th>Net kazanma</th><th>Ort. net R</th><th>Toplam net R</th><th>PF</th><th>Maks. düşüş</th></tr>
+    ${row("Aday V1", j.v1)}${row("V2-BE1 (+1R'de stop girişe)", j.be1)}</table></div>`;
+  } catch {
+    el.innerHTML = '<h2>Aday V1 ve V2-BE1</h2><p class="neg">V2-BE1 raporu alınamadı.</p>';
+  }
 }
 
 async function runNow() {
