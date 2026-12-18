@@ -298,6 +298,10 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 
 <div id="futReport" class="muted">Yükleniyor...</div>
 
+<h4>BRÜT / NET · KOMİSYON · KAYMA · PROFIT FACTOR · DÜŞÜŞ · FİLTRELER · GEMINI</h4>
+
+<div id="futPerf" class="muted">Yükleniyor...</div>
+
 <h4>SİNYAL GEÇMİŞİ (KAPANAN VE SÜRESİ DOLAN SİNYALLER)</h4>
 
 <div class="row"><label for="futHistSymbol">Piyasa: </label><select id="futHistSymbol"><option value="">Tümü</option></select> <label for="futHistTf">Zaman dilimi: </label><select id="futHistTf"><option value="">Tümü</option><option value="15m">15 Dakika</option><option value="1h">1 Saat</option></select> <span class="muted" id="futHistCount"></span></div>
@@ -596,6 +600,7 @@ import { installLanguagePicker } from "./js/i18n.js";
 import { PATTERN_LABEL, TREND_TR, STATUS_TR as CAI_STATUS } from "./js/chart-patterns.js";
 
 import { ensureSignedIn } from "./js/auth.js";
+import { renderPerf } from "./js/perf-panel.js";
 
 installLanguagePicker();
 
@@ -1168,14 +1173,15 @@ ${a?`<div class="note">Son kapanış ${fmtFut(s,a.close)} · RSI ${a.rsi.toFixed
 </div>`;
 }
 
-function futStatsBlock(title,st){
+function futStatsBlock(title,st,ext){
 const wr=st.winRate===null?"—":"%"+(st.winRate*100).toFixed(0);
 return `<div class="note"><b>${title}</b></div><div class="stats">
 ${statBox("Kapanan / açık",st.closed+" / "+st.open)}
 ${statBox("Kazanç / kayıp",`<span class="green">${st.wins}</span> / <span class="red">${st.losses}</span>${st.flat?` <small>(${st.flat} başa baş)</small>`:""}`)}
 ${statBox("Başarı oranı",wr,st.winRate>=0.5?"green":st.winRate===null?"":"red")}
 ${statBox("Ortalama R",rTxt(st.avgR),rCls(st.avgR))}
-${statBox("Toplam R",rTxt(st.closed?st.sumR:null),rCls(st.sumR))}
+${statBox("Toplam R (brüt)",rTxt(st.closed?st.sumR:null),rCls(st.sumR))}
+${ext&&ext.closed?statBox("Toplam net R",`${rTxt(ext.netR)} <small>(komisyon −${ext.feeR.toFixed(2)}R · kayma −${ext.slipR.toFixed(2)}R)</small>`,rCls(ext.netR)):""}
 ${statBox("Kapanış nedeni",exitBreakdown(st,EXIT_LABEL))}
 ${reachedBox(st,st.openTp1?` <small>(+${st.openTp1} açık sinyal TP1'de, sonuca dahil değil)</small>`:"")}
 </div>`;
@@ -1193,7 +1199,7 @@ ${FUTURES_SYMBOLS.map(s=>`<tr><td><b>${esc(marketTitle(s))}</b></td><td>${cell(m
 // Negative results are shown first and never hidden: the strategy is not presented as profitable.
 function perfWarning(rep){
 const o=rep?.overall;
-if(!o||!o.netClosed)return '<div class="note warn">Henüz kapanmış sinyal yok: stratejinin kârlı olduğu gösterilmemiştir. Geçmiş testte (8 piyasa, 15 dk) maliyet sonrası ortalama sonuç negatifti.</div>';
+if(!o||!o.netClosed)return '<div class="note warn">Henüz kapanmış sinyal yok: stratejinin kârlı olduğu gösterilmemiştir. 15m motorunun tarihsel testi (15m-A, research/r15) maliyet sonrası zarar gösterdi.</div>';
 if(o.avgNetR<0)return `<div class="note warn"><b>Uyarı: strateji şu ana kadar maliyet sonrası ZARARDA</b> — ${o.netClosed} kapanan sinyal, ortalama net ${rTxt(o.avgNetR)}, toplam net ${rTxt(o.sumNetR)}. Sinyaller kârlı bir sistem olarak sunulmaz; yalnızca analiz amaçlıdır.</div>`;
 return `<div class="note">Ortalama net ${rTxt(o.avgNetR)} (${o.netClosed} kapanan).${o.netClosed<50?" Örnek sayısı az; bu sonuç kârlılık kanıtı değildir.":" Geçmiş sonuç gelecekteki sonucu garanti etmez."}</div>`;
 }
@@ -1229,9 +1235,10 @@ return futCard(s,tf,j.latest?.[key],open,j.prices?.[s]?.price,j.mode);
 }
 const st=j.stats;
 $("futStats").innerHTML=st.overall.total?
-futStatsBlock("Genel",st.overall)+futStatsBlock("15 dakika",st.byTf["15m"])+futStatsBlock("1 saat",st.byTf["1h"])+futCoinTable(st.bySymbolTf)+auditNote(j.audit):
+futStatsBlock("Genel",st.overall,j.perf?.overall)+futStatsBlock("15 dakika",st.byTf["15m"],j.perf?.byTf?.["15m"])+futStatsBlock("1 saat",st.byTf["1h"],j.perf?.byTf?.["1h"])+futCoinTable(st.bySymbolTf)+auditNote(j.audit):
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
 $("futReport").innerHTML=futReport(j.report,j.calibration);
+$("futPerf").innerHTML=renderPerf(j.perf,marketTitle);
 futView=j;futLoaded=true;
 renderFutHistory();
 renderSignals();
