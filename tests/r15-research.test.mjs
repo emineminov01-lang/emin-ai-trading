@@ -165,8 +165,8 @@ test("filter groups regression: mixed records — TREND_15M and ALL are disjoint
   // every closed record lands in exactly the expected group (checked one record at a time)
   for (const [id, r, trend, all] of cases) {
     const f = panelPerformance([r]).filters;
-    assert.deepEqual(counts(f.TREND_15M), G.map((k) => (k === trend ? 1 : 0)), \`TREND_15M \${id}\`);
-    assert.deepEqual(counts(f.ALL), G.map((k) => (k === all ? 1 : 0)), \`ALL \${id}\`);
+    assert.deepEqual(counts(f.TREND_15M), G.map((k) => (k === trend ? 1 : 0)), `TREND_15M ${id}`);
+    assert.deepEqual(counts(f.ALL), G.map((k) => (k === all ? 1 : 0)), `ALL ${id}`);
   }
 
   // mixed set
@@ -200,7 +200,7 @@ test("filter groups regression: mixed records — TREND_15M and ALL are disjoint
   assert.equal(panelPerformance(sessOrCostFail.map(([, r]) => r)).filters.ALL.fail.closed, 6);
   // 5. open records are in no group: alone they count nowhere, and adding them changes nothing
   const po = panelPerformance(open).filters;
-  for (const k of Object.keys(po)) for (const g of G) if (po[k][g]) assert.equal(po[k][g].closed, 0, \`\${k}.\${g}\`);
+  for (const k of Object.keys(po)) for (const g of G) if (po[k][g]) assert.equal(po[k][g].closed, 0, `${k}.${g}`);
   assert.deepEqual(panelPerformance(cases.map(([, r]) => r)).filters, f);
 });
 
