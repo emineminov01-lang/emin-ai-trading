@@ -112,7 +112,11 @@ test("extended stats: gross − commission − slippage = net, profit factor, dr
   assert.ok(Math.abs(s.profitFactorGross - 1.5) < 1e-9);
   assert.equal(maxDrawdownR([1, -2, 3, -1, -1]), 2);
   const p = panelPerformance(recs);
-  for (const f of ["SESSION_OK", "COST_OK", "ALL"]) assert.equal(p.filters[f].pass.closed + p.filters[f].fail.closed, 4);
+  for (const f of ["SESSION_OK", "COST_OK"]) assert.equal(p.filters[f].pass.closed + p.filters[f].fail.closed, 4);
+  assert.equal(p.filters.ALL.pass.closed + p.filters.ALL.fail.closed + p.filters.ALL.unknown.closed, 4);
+  assert.equal(p.filters.TREND_15M.pass.closed + p.filters.TREND_15M.fail.closed + p.filters.TREND_15M.unknown.closed, 4);
+  assert.equal(p.filters.TREND_15M.unknown.closed, 4);
+  assert.equal(p.filters.TREND_15M.pass.closed, 0);
   assert.equal(Object.values(p.vision).reduce((a, x) => a + x.closed, 0), 4);
 });
 
