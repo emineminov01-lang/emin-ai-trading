@@ -30,7 +30,7 @@ export function renderPerf(p, title = (s) => s) {
   }
   const f = p.filters;
   const frow = (name, desc, x) => `<tr><td><b>${name}</b><br><small>${desc}</small></td><td class="num">${x.pass.closed}</td><td class="num ${cls(x.pass.netR)}">${r2(x.pass.netR)}</td><td class="num">${pf(x.pass.profitFactorNet)}</td><td class="num">${x.fail.closed}</td><td class="num ${cls(x.fail.netR)}">${r2(x.fail.netR)}</td><td class="num">${r2(x.fail.costR ? -x.fail.costR : 0)}</td><td class="num">${x.unknown?.closed ?? 0}</td><td class="num ${cls(x.unknown?.netR)}">${r2(x.unknown?.netR)}</td></tr>`;
-  const filters = `<div class="scroll"><table class="compact"><thead><tr><th>Filtre (yalnızca bilgi)</th><th class="num">Geçen</th><th class="num">Geçenlerin net R</th><th class="num">PF</th><th class="num">Elenecek</th><th class="num">Elenecek net R</th><th class="num">Elenecek maliyet</th><th class="num">Bilinmeyen</th><th class="num">Bilinmeyen net R</th></tr></thead><tbody>
+  const filters = `<div class="scroll"><table class="compact"><thead><tr><th>Filtre (yalnızca bilgi)</th><th class="num">Geçen</th><th class="num">Geçenlerin net R</th><th class="num">PF</th><th class="num">Elenecek</th><th class="num">Elenen net R</th><th class="num">Elenen grubun toplam maliyeti</th><th class="num">Bilinmeyen</th><th class="num">Bilinmeyen net R</th></tr></thead><tbody>
 ${frow("SESSION_OK", "TradFi: sinyal mumu ve giriş dayanak piyasanın normal seansında (yaz saati dahil)", f.SESSION_OK)}
 ${frow("COST_OK", `gidiş-dönüş komisyon + kayma ≤ ${f.COST_OK.maxCostR}R (net TP1 R/R ile aynı eşik)`, f.COST_OK)}
 ${frow("TREND_15M", "15m sinyali: kapanmış 1h trendiyle uyumlu / ters / bilinmiyor", f.TREND_15M)}
