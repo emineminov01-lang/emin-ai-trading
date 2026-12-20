@@ -120,6 +120,90 @@ test("extended stats: gross − commission − slippage = net, profit factor, dr
   assert.equal(Object.values(p.vision).reduce((a, x) => a + x.closed, 0), 4);
 });
 
+test("filter groups regression: mixed records — TREND_15M and ALL are disjoint, UNKNOWN never counts as PASS", () => {
+  // Stored checklist with only the higher-timeframe trend check: PASS → UYUMLU, WARN → TERS, NA → BILINMIYOR.
+  const mtf = (status) => ({ quality: { checks: [{ id: "MTF_ALIGNED", status }] } });
+  const SUNDAY = U("2026-12-13T15:00:00Z"); // US equities closed → SESSION_OK fails for SPY
+  const CHEAP = { risk: 0.2, sl: 99.8, tp1: 100.2 }; // round trip ≈ 0.7R > 0.25R → COST_OK fails
+  const OPEN = { status: "OPEN", r: null, exit: null };
+  // expected group per record: [TREND_15M, ALL]; null = not in that scope
+  const cases = [
+    ["15m-aligned", rec({ ...mtf("PASS"), r: 2, status: "PS_TP2", exit: 102, hits: [true, true, false] }), "pass", "pass"],
+    ["15m-against", rec({ ...mtf("WARN") }), "fail", "fail"],
+    ["15m-unknown-na-winner", rec({ ...mtf("NA"), r: 3, status: "PS_TP3", exit: 106, hits: [true, true, true] }), "unknown", "unknown"],
+    ["15m-unknown-no-checklist", rec(), "unknown", "unknown"],
+    ["15m-aligned-cost-fail", rec({ ...mtf("PASS"), ...CHEAP }), "pass", "fail"],
+    ["15m-unknown-cost-fail", rec({ ...CHEAP, r: 1, status: "PS_TP1", exit: 100.2 }), "unknown", "fail"],
+    ["15m-aligned-session-fail", rec({ ...mtf("PASS"), symbol: "SPY", time: SUNDAY }), "pass", "fail"],
+    ["15m-unknown-session-fail", rec({ symbol: "SPY", time: SUNDAY, r: 1, status: "PS_TP1", exit: 102 }), "unknown", "fail"],
+    ["1h-no-trend", rec({ tf: "1h" }), null, "pass"],
+    ["1h-against", rec({ tf: "1h", ...mtf("WARN"), r: 1, status: "PS_TP1", exit: 102 }), null, "pass"],
+    ["1h-session-fail", rec({ tf: "1h", symbol: "SPY", time: SUNDAY }), null, "fail"],
+    ["1h-cost-fail", rec({ tf: "1h", ...CHEAP }), null, "fail"],
+  ];
+  const open = [rec({ ...OPEN, ...mtf("PASS") }), rec({ ...OPEN, ...mtf("WARN") }), rec({ ...OPEN }), rec({ ...OPEN, tf: "1h" }), rec({ ...OPEN, ...CHEAP }), rec({ ...OPEN, symbol: "SPY", time: SUNDAY })];
+
+  // preconditions: each fixture really fails / passes the check it is meant to
+  const byId = Object.fromEntries(cases.map(([id, r]) => [id, r]));
+  assert.equal(trendFlag(byId["15m-aligned"]), "UYUMLU");
+  assert.equal(trendFlag(byId["15m-against"]), "TERS");
+  assert.equal(trendFlag(byId["15m-unknown-na-winner"]), "BILINMIYOR");
+  assert.equal(trendFlag(byId["15m-unknown-no-checklist"]), "BILINMIYOR");
+  for (const id of ["15m-aligned-cost-fail", "15m-unknown-cost-fail", "1h-cost-fail"]) {
+    assert.equal(costCheck(byId[id]).ok, false, id);
+    assert.equal(sessionCheck(byId[id]).ok, true, id);
+  }
+  for (const id of ["15m-aligned-session-fail", "15m-unknown-session-fail", "1h-session-fail"]) {
+    assert.equal(sessionCheck(byId[id]).ok, false, id);
+    assert.equal(costCheck(byId[id]).ok, true, id);
+  }
+
+  const G = ["pass", "fail", "unknown"];
+  const counts = (g) => G.map((k) => g[k].closed);
+  const sum = (a) => a.reduce((s, x) => s + x, 0);
+
+  // every closed record lands in exactly the expected group (checked one record at a time)
+  for (const [id, r, trend, all] of cases) {
+    const f = panelPerformance([r]).filters;
+    assert.deepEqual(counts(f.TREND_15M), G.map((k) => (k === trend ? 1 : 0)), \`TREND_15M \${id}\`);
+    assert.deepEqual(counts(f.ALL), G.map((k) => (k === all ? 1 : 0)), \`ALL \${id}\`);
+  }
+
+  // mixed set
+  const recs = [...cases.map(([, r]) => r), ...open];
+  const p = panelPerformance(recs);
+  const f = p.filters;
+  const closed15 = cases.filter(([, r]) => r.tf === "15m").length;
+  const closedAll = cases.length;
+  assert.equal(p.byTf["15m"].closed, closed15);
+  assert.equal(p.overall.closed, closedAll);
+  // 1. TREND_15M: PASS + FAIL + UNKNOWN = closed 15m records
+  assert.equal(sum(counts(f.TREND_15M)), closed15);
+  assert.deepEqual(counts(f.TREND_15M), G.map((k) => cases.filter((c) => c[2] === k).length));
+  // 2. ALL: PASS + FAIL + UNKNOWN = closed records in scope (15m and 1h)
+  assert.equal(sum(counts(f.ALL)), closedAll);
+  assert.deepEqual(counts(f.ALL), G.map((k) => cases.filter((c) => c[3] === k).length));
+  // the groups partition the results too: net R of the three groups adds up to the net R of the scope
+  assert.ok(Math.abs(sum(G.map((k) => f.TREND_15M[k].netR)) - p.byTf["15m"].netR) < 1e-3);
+  assert.ok(Math.abs(sum(G.map((k) => f.ALL[k].netR)) - p.overall.netR) < 1e-3);
+  // 3. unknown trend is never PASS: removing every unknown-trend record leaves both PASS groups unchanged
+  const known = recs.filter((r) => !(r.tf === "15m" && trendFlag(r) === "BILINMIYOR"));
+  const pk = panelPerformance(known).filters;
+  assert.deepEqual(pk.TREND_15M.pass, f.TREND_15M.pass);
+  assert.deepEqual(pk.ALL.pass, f.ALL.pass);
+  assert.equal(pk.TREND_15M.unknown.closed, 0);
+  assert.equal(pk.ALL.unknown.closed, 0);
+  // 4. a record that fails SESSION_OK or COST_OK is FAIL in ALL, whatever its trend
+  const sessOrCostFail = cases.filter(([, r]) => !sessionCheck(r).ok || !costCheck(r).ok);
+  assert.equal(sessOrCostFail.length, 6);
+  for (const [id, , , all] of sessOrCostFail) assert.equal(all, "fail", id);
+  assert.equal(panelPerformance(sessOrCostFail.map(([, r]) => r)).filters.ALL.fail.closed, 6);
+  // 5. open records are in no group: alone they count nowhere, and adding them changes nothing
+  const po = panelPerformance(open).filters;
+  for (const k of Object.keys(po)) for (const g of G) if (po[k][g]) assert.equal(po[k][g].closed, 0, \`\${k}.\${g}\`);
+  assert.deepEqual(panelPerformance(cases.map(([, r]) => r)).filters, f);
+});
+
 // ------------------------------------------------------------------ R15 research harness
 
 function synthetic(n = 1500, seed = 7) {
