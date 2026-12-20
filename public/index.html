@@ -271,6 +271,7 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 <div class="panel" data-feature="signals">
 
 <h2 data-i18n="sec.futures">VADELİ SİNYALLER — BINANCE FUTURES</h2>
+<div class="note data-source" data-source="futures">Veri kaynağı: sunucudaki gerçek vadeli sinyal motoru (GET /api/futures, Binance USDⓈ-M). Telegram'a giden sinyaller yalnızca bu motordan gelir.</div>
 
 <div class="row">
 
@@ -321,6 +322,7 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 <div class="panel" data-feature="chartAi" id="chartAi">
 
 <h2 data-i18n="sec.chartAi">AI GRAFİK ANALİZİ</h2>
+<div class="note data-source" data-source="chart-ai">Veri kaynağı: sunucudaki grafik analizi (GET /api/chart-ai). Vadeli sinyal motorundan ayrıdır; buradaki LONG / SHORT / BEKLE değerlendirmeleri sinyal değildir.</div>
 
 <div class="row">
 <label for="caiSymbol">Coin:</label>
@@ -549,6 +551,7 @@ details.chk summary{cursor:pointer;color:#c9d8ce}
 <div class="panel">
 
 <h2 data-i18n="sec.indicators">ANALİZ GÖSTERGELERİ</h2>
+<div class="note data-source" data-source="spot">Veri kaynağı: tarayıcınız Binance spot piyasasından (api.binance.com) kapanmış mumları doğrudan alır ve göstergeleri burada hesaplar. Spot teknik yön sinyal değildir; vadeli sinyal motorundan ve sunucudan bağımsızdır.</div>
 
 <div class="scroll"><table>
 
@@ -601,6 +604,7 @@ import { PATTERN_LABEL, TREND_TR, STATUS_TR as CAI_STATUS } from "./js/chart-pat
 
 import { ensureSignedIn } from "./js/auth.js";
 import { renderPerf } from "./js/perf-panel.js";
+import { fetchFuturesView, futuresStatusText, keepsFuturesView } from "./js/futures-load.js";
 
 installLanguagePicker();
 
@@ -746,8 +750,11 @@ window.analyzeAll=analyzeAll;
 // AI SİNYAL MERKEZİ: shows the server's futures signal engine (the same signals Telegram sends).
 // Nothing is recalculated in the browser; the spot analysis above only feeds the indicator table and whale pressure.
 let futView=null,futLoaded=false;
+// Last successful futures load and the error of the latest attempt (null when it succeeded).
+let futOkAt=0,futError=null;
 function renderSignals(){
-$("signals").innerHTML=futView?signalCenterHtml(futView,$("timeframe").value,{esc,dateTR,symbols:CRYPTO_FUTURES}):futLoaded?signalCenterHtml(null,$("timeframe").value):"Sinyaller yükleniyor...";
+const why=futError?futuresStatusText(futError,futView?futOkAt:0,dateTR):null;
+$("signals").innerHTML=futView?signalCenterHtml(futView,$("timeframe").value,{esc,dateTR,symbols:CRYPTO_FUTURES,stale:why?{message:why}:null}):futLoaded?signalCenterHtml(null,$("timeframe").value,{message:why}):"Sinyaller yükleniyor...";
 }
 
 function renderFutHistory(){
@@ -1217,11 +1224,7 @@ return `${perfWarning(rep)}<div class="scroll"><table class="compact"><thead><tr
 <div class="note">Güven puanı tahminidir; bu tablo puanın gerçek sonuçlarla ilişkisini gösterir (yalnızca kontrol listesiyle kaydedilmiş, kapanmış sinyaller).</div>`;
 }
 
-async function loadFutures(){
-try{
-const r=await fetch("/api/futures");
-if(!r.ok)throw Error();
-const j=await r.json();
+function renderFutures(j){
 const src=j.source||{};
 $("futDot").className="dot "+(src.ok?"on":"off");
 const when=j.mode==="stored"?`son sunucu taraması ${dateTR(j.lastRun)}`:"canlı hesaplandı (sunucu taraması yayındaki sürümde 5 dakikada bir çalışır)";
@@ -1239,14 +1242,27 @@ futStatsBlock("Genel",st.overall,j.perf?.overall)+futStatsBlock("15 dakika",st.b
 `<span class="muted">Henüz kayıtlı vadeli sinyal yok.${j.trackingSince?` Takip ${dateTR(j.trackingSince)} tarihinden beri sürüyor.`:" Takip, yayındaki sürümde ilk sunucu taramasıyla başlar."}</span>`;
 $("futReport").innerHTML=futReport(j.report,j.calibration);
 $("futPerf").innerHTML=renderPerf(j.perf,marketTitle);
-futView=j;futLoaded=true;
 renderFutHistory();
-renderSignals();
-}catch(e){
-$("futDot").className="dot off";
-$("futSource").textContent="Vadeli sinyal servisine ulaşılamadı — sinyal gösterilmiyor";
-futView=null;futLoaded=true;renderSignals();
 }
+// Each failure kind gets its own message (futures-load.js). After a temporary error the last good view stays on
+// screen, marked with its time as possibly outdated; it is cleared only after a sign-out or a missing permission.
+async function loadFutures(){
+const res=await fetchFuturesView(fetch);
+const prev=futView;
+if(res.ok){
+try{futView=res.data;renderFutures(res.data);futOkAt=Date.now();futError=null}
+catch(e){console.error("futures render failed:",e);futError={kind:"render"};futView=prev;if(prev){try{renderFutures(prev)}catch{}}}
+}else{
+console.warn("futures load failed:",res.kind,res.status??"");
+futError=res;
+if(!keepsFuturesView(res.kind))futView=null;
+}
+futLoaded=true;
+if(futError){
+$("futDot").className="dot off";
+$("futSource").textContent=futuresStatusText(futError,futView?futOkAt:0,dateTR);
+}
+renderSignals();
 }
 
 // ---------- AI GRAFİK ANALİZİ (server computed; analysis only) ----------
@@ -1933,7 +1949,8 @@ if(ADMIN){loadTelegram();loadBitvavo();loadSystem();loadMembers()}
 
 if(can("signals"))loadFutures();
 
-// Signal center stays current: re-read the server engine every minute (the API is CDN-cached for 30 s).
+// Signal center stays current: re-read the server engine every minute (member answers are private and never
+// CDN-cached). This is the only loadFutures timer.
 if(can("signals"))setInterval(loadFutures,60000);
 
 if(can("chartAi")){loadChartAi();caiScheduleCandleTick();}
@@ -1953,8 +1970,6 @@ if(can("whales"))setInterval(loadWhaleHistory,5*60000);
 if(can("performance"))setInterval(loadPerformance,5*60000);
 
 if(ADMIN){setInterval(loadTelegram,5*60000);setInterval(loadBitvavo,5*60000);setInterval(loadSystem,5*60000)}
-
-if(can("signals"))setInterval(loadFutures,60000);
 
 if(can("chartAi"))setInterval(loadChartAi,3*60000);
 
