@@ -214,17 +214,17 @@ test("performance panel: filter headers match their 9 data cells and use consist
   const end = html.indexOf("</table>", start);
   const table = html.slice(start, end);
   const thead = table.slice(0, table.indexOf("</thead>"));
-  const headers = [...thead.matchAll(/<th(?:\\s[^>]*)?>(.*?)<\\/th>/g)].map((m) => m[1]);
+  const headers = [...thead.matchAll(/<th(?:\s[^>]*)?>(.*?)<\/th>/g)].map((m) => m[1]);
   assert.equal(headers.length, 9);
   assert.ok(headers.includes("Elenen"));
   assert.ok(headers.includes("Elenen net R"));
   assert.ok(headers.includes("Elenen grubun toplam maliyeti"));
   assert.ok(!headers.includes("Elenecek"));
   const tbody = table.slice(table.indexOf("<tbody>"));
-  const rows = [...tbody.matchAll(/<tr>(.*?)<\\/tr>/gs)];
+  const rows = [...tbody.matchAll(/<tr>(.*?)<\/tr>/gs)];
   assert.equal(rows.length, 4);
   for (const [, row] of rows) {
-    const cells = [...row.matchAll(/<td(?:\\s[^>]*)?>/g)];
+    const cells = [...row.matchAll(/<td(?:\s[^>]*)?>/g)];
     assert.equal(cells.length, headers.length, "each filter row has one cell per header");
   }
 });
