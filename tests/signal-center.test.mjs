@@ -141,7 +141,9 @@ test("panel: AI SİNYAL MERKEZİ reads the futures engine, never a browser-side 
   assert.ok(!/analysis\[/.test(fn), "signal center must not use the browser spot analysis");
   assert.ok(!html.includes("function signalCard("), "old browser-side signal cards are removed");
   assert.match(html, /import \{ signalCenterHtml, historyHtml, historyRows, costWarningHtml \} from "\.\/js\/signal-center\.js";/);
-  assert.match(html, /futView=j;futLoaded=true;\nrenderFutHistory\(\);\nrenderSignals\(\);/);
+  // Successful load stores and renders the server view; futures-load.test.mjs covers error paths.
+  assert.match(html, /try\{futView=res\.data;renderFutures\(res\.data\);futOkAt=Date\.now\(\);futError=null\}/);
+  assert.match(html, /futLoaded=true;[\s\S]*?renderSignals\(\);/);
   assert.match(html, /Sinyaller tarayıcıda hesaplanmaz/);
   // The timeframe selector still offers 15m and 1h.
   const sel = html.slice(html.indexOf('<select id="timeframe">'), html.indexOf("</select>", html.indexOf('<select id="timeframe">')));
@@ -254,6 +256,6 @@ test("signal center: closed, expired or out-of-date signals are shown as BEKLE, 
 
 test("panel: signal center shows BTC/ETH/XRP/SOL and refreshes from the server engine every minute", () => {
   const html = src("public/index.html");
-  assert.match(html, /signalCenterHtml\(futView,\$\("timeframe"\)\.value,\{esc,dateTR,symbols:CRYPTO_FUTURES\}\)/);
+  assert.match(html, /signalCenterHtml\(futView,\$\("timeframe"\)\.value,\{esc,dateTR,symbols:CRYPTO_FUTURES,stale:why\?\{message:why\}:null\}\)/);
   assert.match(html, /if\(can\("signals"\)\)setInterval\(loadFutures,60000\);/);
 });
