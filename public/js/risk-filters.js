@@ -260,12 +260,19 @@ export function panelPerformance(records) {
   for (const d of ["LONG", "SHORT"]) for (const tf of tfs) out.byDirTf[`${d}-${tf}`] = pick((r) => r.dir === d && r.tf === tf);
   const sess = (r) => sessionCheck(r).ok;
   const cost = (r) => costCheck(r).ok;
-  const trend = (r) => trendFlag(r) !== "TERS";
+  const trend = (r) => trendFlag(r);
+  const closed15 = (r) => r.tf === "15m" && r.status !== "OPEN";
+  const trendPass = (r) => closed15(r) && trend(r) === "UYUMLU";
+  const trendFail = (r) => closed15(r) && trend(r) === "TERS";
+  const trendUnknown = (r) => closed15(r) && trend(r) === "BILINMIYOR";
+  const allPass = (r) => sess(r) && cost(r) && (r.tf !== "15m" || trend(r) === "UYUMLU");
+  const allFail = (r) => !sess(r) || !cost(r) || (r.tf === "15m" && trend(r) === "TERS");
+  const allUnknown = (r) => r.tf === "15m" && trend(r) === "BILINMIYOR" && sess(r) && cost(r);
   out.filters = {
     SESSION_OK: { pass: pick(sess), fail: pick((r) => !sess(r)) },
     COST_OK: { pass: pick(cost), fail: pick((r) => !cost(r)), maxCostR: COST_LIMIT.maxCostR },
-    TREND_15M: { pass: pick((r) => r.tf === "15m" && trend(r)), fail: pick((r) => r.tf === "15m" && !trend(r)), unknown: records.filter((r) => r.tf === "15m" && trendFlag(r) === "BILINMIYOR" && r.status !== "OPEN").length },
-    ALL: { pass: pick((r) => sess(r) && cost(r) && (r.tf !== "15m" || trend(r))), fail: pick((r) => !(sess(r) && cost(r) && (r.tf !== "15m" || trend(r)))) },
+    TREND_15M: { pass: pick(trendPass), fail: pick(trendFail), unknown: pick(trendUnknown) },
+    ALL: { pass: pick(allPass), fail: pick(allFail), unknown: pick(allUnknown) },
   };
   for (const v of VISION_VERDICTS) out.vision[v] = pick((r) => visionVerdict(r) === v);
   out.note = "Filtre grupları yalnızca bilgi içindir: canlı motor bu filtreleri uygulamaz. Aynı veride seçilmiş eşikler kanıt değildir.";
