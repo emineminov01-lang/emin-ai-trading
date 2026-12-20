@@ -8,6 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { costR, newFuturesRecord, trackFutures } from "../public/js/futures.js";
 import { costBreakdown, costCheck, extendedStats, marketSession, panelPerformance, sessionCheck, visionVerdict, trendFlag, maxDrawdownR } from "../public/js/risk-filters.js";
 import { assertAllowed } from "../research/r15/data.mjs";
+import { renderPerf } from "../public/js/perf-panel.js";
 import { decideAt, lastClosedBefore } from "../research/r15/signals.mjs";
 import { open15, settle, step15 } from "../research/r15/simulate.mjs";
 import { SPEC, SPEC_HASH } from "../research/r15/spec.mjs";
@@ -202,6 +203,30 @@ test("filter groups regression: mixed records — TREND_15M and ALL are disjoint
   const po = panelPerformance(open).filters;
   for (const k of Object.keys(po)) for (const g of G) if (po[k][g]) assert.equal(po[k][g].closed, 0, `${k}.${g}`);
   assert.deepEqual(panelPerformance(cases.map(([, r]) => r)).filters, f);
+});
+
+test("performance panel: filter headers match their 9 data cells and use consistent rejected wording", () => {
+  const r = (o = {}) => rec({ ...o, quality: { checks: [{ id: "MTF_ALIGNED", status: "PASS" }] } });
+  const p = panelPerformance([r(), r({ tf: "1h" })]);
+  const html = renderPerf(p);
+  const start = html.indexOf('<table class="compact"><thead><tr><th>Filtre');
+  assert.notEqual(start, -1, "filter table exists");
+  const end = html.indexOf("</table>", start);
+  const table = html.slice(start, end);
+  const thead = table.slice(0, table.indexOf("</thead>"));
+  const headers = [...thead.matchAll(/<th(?:\\s[^>]*)?>(.*?)<\\/th>/g)].map((m) => m[1]);
+  assert.equal(headers.length, 9);
+  assert.ok(headers.includes("Elenen"));
+  assert.ok(headers.includes("Elenen net R"));
+  assert.ok(headers.includes("Elenen grubun toplam maliyeti"));
+  assert.ok(!headers.includes("Elenecek"));
+  const tbody = table.slice(table.indexOf("<tbody>"));
+  const rows = [...tbody.matchAll(/<tr>(.*?)<\\/tr>/gs)];
+  assert.equal(rows.length, 4);
+  for (const [, row] of rows) {
+    const cells = [...row.matchAll(/<td(?:\\s[^>]*)?>/g)];
+    assert.equal(cells.length, headers.length, "each filter row has one cell per header");
+  }
 });
 
 // ------------------------------------------------------------------ R15 research harness
