@@ -33,7 +33,7 @@ export function renderPerf(p, title = (s) => s) {
   const filters = `<div class="scroll"><table class="compact"><thead><tr><th>Filtre (yalnızca bilgi)</th><th class="num">Geçen</th><th class="num">Geçenlerin net R</th><th class="num">PF</th><th class="num">Elenen</th><th class="num">Elenen net R</th><th class="num">Elenen grubun toplam maliyeti</th><th class="num">Bilinmeyen</th><th class="num">Bilinmeyen net R</th></tr></thead><tbody>
 ${frow("SESSION_OK", "TradFi: sinyal mumu ve giriş dayanak piyasanın normal seansında (yaz saati dahil)", f.SESSION_OK)}
 ${frow("COST_OK", `gidiş-dönüş komisyon + kayma ≤ ${f.COST_OK.maxCostR}R (net TP1 R/R ile aynı eşik)`, f.COST_OK)}
-${frow("TREND_15M", "15m sinyali: kapanmış 1h trendiyle uyumlu / ters / bilinmiyor", f.TREND_15M)}
+${frow("TREND_15M", `15m sinyali: kapanmış 1h trendiyle uyumlu / ters / bilinmiyor${f.TREND_15M.approx ? ` · YAKLAŞIK: ${f.TREND_15M.approx} arşiv kaydı, eski againstTrend alanından (ters → elenen, ters değil → bilinmeyen)` : ""}`, f.TREND_15M)}
 ${frow("Üçü birlikte", "SESSION_OK + COST_OK + (15m için) TREND; bilinmeyen trend geçer sayılmaz", f.ALL)}
 </tbody></table></div>`;
   const vision = `<div class="scroll"><table class="compact"><thead><tr><th>Gemini Görsel AI (aynı kapanmış mum)</th><th class="num">Kapanan</th><th class="num">Brüt R</th><th class="num">Net R</th><th class="num">Net kazanma</th></tr></thead><tbody>${VISION_VERDICTS.map((v) => {

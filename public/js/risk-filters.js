@@ -186,11 +186,16 @@ export function visionVerdict(rec) {
   return "KULLANILMADI";
 }
 
-// Higher-timeframe alignment stored with the record: "UYUMLU", "TERS" or "BILINMIYOR".
+// Higher-timeframe alignment stored with the record: "UYUMLU", "TERS" or "BILINMIYOR";
+// archived ledger rows without a checklist: "YAKLASIK_UYUMLU" / "YAKLASIK_TERS" from the stored againstTrend flag.
 export function trendFlag(rec) {
   const c = rec?.quality?.checks?.find((x) => x.id === "MTF_ALIGNED");
-  if (!c || c.status === "NA") return "BILINMIYOR";
-  return c.status === "PASS" ? "UYUMLU" : "TERS";
+  if (c && c.status !== "NA") return c.status === "PASS" ? "UYUMLU" : "TERS";
+  // Older archived ledger rows may retain only qualityScore + againstTrend, not the checklist.
+  if (!c && Number.isFinite(rec?.qualityScore) && typeof rec?.againstTrend === "boolean") {
+    return rec.againstTrend ? "YAKLASIK_TERS" : "YAKLASIK_UYUMLU";
+  }
+  return "BILINMIYOR";
 }
 
 // ---------------------------------------------------------------------------
@@ -261,17 +266,25 @@ export function panelPerformance(records) {
   const sess = (r) => sessionCheck(r).ok;
   const cost = (r) => costCheck(r).ok;
   const trend = (r) => trendFlag(r);
+  // Archived ledger rows have no checklist: their trend is approximated from the stored againstTrend flag
+  // ("YAKLASIK_UYUMLU" / "YAKLASIK_TERS") and counted apart as `approx`. againstTrend:false does not prove the
+  // 1h trend was aligned (it is also false when the 1h trend was unavailable), so YAKLASIK_UYUMLU is UNKNOWN,
+  // never PASS. againstTrend:true is a recorded counter-trend warning, so YAKLASIK_TERS is FAIL.
+  const aligned = (r) => trend(r) === "UYUMLU";
+  const against = (r) => ["TERS", "YAKLASIK_TERS"].includes(trend(r));
+  const unknownTrend = (r) => ["BILINMIYOR", "YAKLASIK_UYUMLU"].includes(trend(r));
   const closed15 = (r) => r.tf === "15m" && r.status !== "OPEN";
-  const trendPass = (r) => closed15(r) && trend(r) === "UYUMLU";
-  const trendFail = (r) => closed15(r) && trend(r) === "TERS";
-  const trendUnknown = (r) => closed15(r) && trend(r) === "BILINMIYOR";
-  const allPass = (r) => sess(r) && cost(r) && (r.tf !== "15m" || trend(r) === "UYUMLU");
-  const allFail = (r) => !sess(r) || !cost(r) || (r.tf === "15m" && trend(r) === "TERS");
-  const allUnknown = (r) => r.tf === "15m" && trend(r) === "BILINMIYOR" && sess(r) && cost(r);
+  const trendPass = (r) => closed15(r) && aligned(r);
+  const trendFail = (r) => closed15(r) && against(r);
+  const trendUnknown = (r) => closed15(r) && unknownTrend(r);
+  const trendApprox = (r) => closed15(r) && trend(r).startsWith("YAKLASIK_");
+  const allPass = (r) => sess(r) && cost(r) && (r.tf !== "15m" || aligned(r));
+  const allFail = (r) => !sess(r) || !cost(r) || (r.tf === "15m" && against(r));
+  const allUnknown = (r) => r.tf === "15m" && unknownTrend(r) && sess(r) && cost(r);
   out.filters = {
     SESSION_OK: { pass: pick(sess), fail: pick((r) => !sess(r)) },
     COST_OK: { pass: pick(cost), fail: pick((r) => !cost(r)), maxCostR: COST_LIMIT.maxCostR },
-    TREND_15M: { pass: pick(trendPass), fail: pick(trendFail), unknown: pick(trendUnknown) },
+    TREND_15M: { pass: pick(trendPass), fail: pick(trendFail), unknown: pick(trendUnknown), approx: records.filter(trendApprox).length },
     ALL: { pass: pick(allPass), fail: pick(allFail), unknown: pick(allUnknown) },
   };
   for (const v of VISION_VERDICTS) out.vision[v] = pick((r) => visionVerdict(r) === v);
