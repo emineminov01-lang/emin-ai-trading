@@ -98,10 +98,71 @@ test("Gemini verdict and trend flag are read from the stored checklist without c
   assert.equal(trendFlag(q("PASS", "")), "UYUMLU");
   assert.equal(trendFlag(q("WARN", "")), "TERS");
   assert.equal(trendFlag({}), "BILINMIYOR");
+  assert.equal(trendFlag({ qualityScore: 80, againstTrend: false }), "YAKLASIK_UYUMLU");
+  assert.equal(trendFlag({ qualityScore: 80, againstTrend: true }), "YAKLASIK_TERS");
   const r = q("PASS", "x");
   const before = JSON.stringify(r);
   visionVerdict(r);
   assert.equal(JSON.stringify(r), before);
+});
+
+test("panel filters: missing trend is UNKNOWN, explicit trend failures fail, archived aligned trend is approximate UNKNOWN", () => {
+  const base = rec({ tf: "15m" });
+  const pass = { ...base, id: "pass", quality: { checks: [{ id: "MTF_ALIGNED", status: "PASS" }] } };
+  const fail = { ...base, id: "fail", quality: { checks: [{ id: "MTF_ALIGNED", status: "WARN" }] } };
+  const unknown = { ...base, id: "unknown", quality: { checks: [] } };
+  const archived = { ...base, id: "archived", qualityScore: 80, againstTrend: false };
+  const p = panelPerformance([pass, fail, unknown, archived]);
+  assert.equal(p.filters.TREND_15M.pass.closed, 1);
+  assert.equal(p.filters.TREND_15M.fail.closed, 1);
+  assert.equal(p.filters.TREND_15M.unknown.closed, 2);
+  assert.equal(p.filters.TREND_15M.approx, 1);
+  assert.equal(p.filters.ALL.pass.closed, 1);
+  assert.equal(p.filters.ALL.fail.closed, 1);
+  assert.equal(p.filters.ALL.unknown.closed, 2);
+  assert.equal(trendFlag(archived), "YAKLASIK_UYUMLU");
+});
+
+test("archived approximate trend: aligned is UNKNOWN (never PASS), counter-trend is FAIL, open signals are in no group", () => {
+  const OPEN = { status: "OPEN", r: null, exit: null };
+  const arch = (o) => rec({ qualityScore: 70, ...o }); // ledger row: qualityScore + againstTrend, no checklist
+  const aligned = arch({ id: "a", againstTrend: false });
+  const against = arch({ id: "b", againstTrend: true });
+  const unknown = rec({ id: "c" }); // no checklist and no againstTrend → UNKNOWN, never approximate
+  const naChecklist = rec({ id: "d", qualityScore: 70, againstTrend: false, quality: { checks: [{ id: "MTF_ALIGNED", status: "NA" }] } });
+  const opens = [arch({ ...OPEN, againstTrend: false }), arch({ ...OPEN, againstTrend: true }), rec({ ...OPEN }), rec({ ...OPEN, tf: "1h" })];
+  assert.equal(trendFlag(against), "YAKLASIK_TERS");
+  assert.equal(trendFlag(unknown), "BILINMIYOR");
+  assert.equal(trendFlag(naChecklist), "BILINMIYOR"); // a stored NA check wins over the archived flag
+  assert.equal(trendFlag(aligned), "YAKLASIK_UYUMLU");
+  const known = rec({ id: "e", quality: { checks: [{ id: "MTF_ALIGNED", status: "PASS" }] } });
+  const h1 = rec({ id: "f", tf: "1h", qualityScore: 70, againstTrend: true }); // 1h: trend is not part of ALL
+  const closed = [aligned, against, unknown, naChecklist, known, h1];
+  const p = panelPerformance([...closed, ...opens]);
+  const f = p.filters;
+  const groups = (g) => [g.pass.closed, g.fail.closed, g.unknown.closed];
+  assert.deepEqual([...groups(f.TREND_15M), f.TREND_15M.approx], [1, 1, 3, 2]);
+  assert.deepEqual(groups(f.ALL), [2, 1, 3]);
+  // the archived aligned row never reaches PASS, alone or mixed
+  const fa = panelPerformance([aligned]).filters;
+  assert.deepEqual(groups(fa.TREND_15M), [0, 0, 1]);
+  assert.deepEqual(groups(fa.ALL), [0, 0, 1]);
+  const fb = panelPerformance([against]).filters;
+  assert.deepEqual(groups(fb.TREND_15M), [0, 1, 0]);
+  assert.deepEqual(groups(fb.ALL), [0, 1, 0]);
+  // PASS + FAIL + UNKNOWN = closed records in scope (count and net R)
+  const sum = (a) => a.reduce((s, x) => s + x, 0);
+  assert.equal(sum(groups(f.TREND_15M)), p.byTf["15m"].closed);
+  assert.equal(p.byTf["15m"].closed, closed.filter((r) => r.tf === "15m").length);
+  assert.equal(sum(groups(f.ALL)), p.overall.closed);
+  assert.equal(p.overall.closed, closed.length);
+  assert.ok(Math.abs(f.TREND_15M.pass.netR + f.TREND_15M.fail.netR + f.TREND_15M.unknown.netR - p.byTf["15m"].netR) < 1e-3);
+  assert.ok(Math.abs(f.ALL.pass.netR + f.ALL.fail.netR + f.ALL.unknown.netR - p.overall.netR) < 1e-3);
+  const fo = panelPerformance(opens).filters;
+  assert.deepEqual([fo.TREND_15M.pass.closed, fo.TREND_15M.fail.closed, fo.TREND_15M.unknown.closed, fo.TREND_15M.approx], [0, 0, 0, 0]);
+  assert.deepEqual([fo.ALL.pass.closed, fo.ALL.fail.closed, fo.ALL.unknown.closed], [0, 0, 0]);
+  for (const k of Object.keys(fo)) for (const g of ["pass", "fail", "unknown"]) if (fo[k][g]) assert.equal(fo[k][g].closed, 0, `${k}.${g}`);
+  assert.deepEqual(panelPerformance(closed).filters, f);
 });
 
 test("extended stats: gross − commission − slippage = net, profit factor, drawdown, open signals left out", () => {

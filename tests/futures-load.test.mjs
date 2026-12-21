@@ -11,6 +11,13 @@ const reply = (status, body, type = "application/json", headers = {}) => async (
 const throws = (name) => async () => { const e = new Error(name); e.name = name; throw e; };
 const LOGIN_REDIRECT = "<!DOCTYPE html><html><head><title>Login Redirect</title></head><body></body></html>";
 
+test("futures endpoint response is never cached by a shared CDN", () => {
+ const endpoint = src("netlify/functions/futures.mts");
+ assert.match(endpoint, /"Netlify-CDN-Cache-Control":\s*"private, no-store"/);
+ assert.match(endpoint, /"Cache-Control":\s*"private, no-store"/);
+ assert.doesNotMatch(endpoint, /"Netlify-CDN-Cache-Control":\s*"public/);
+});
+
 test("futures load: 401, 403, 429, 5xx, network, timeout and bad JSON are told apart", async () => {
  const cases = [[throws("TypeError"),"network"],[throws("TimeoutError"),"timeout"],[reply(401,LOGIN_REDIRECT,"text/html"),"preview_session"],[reply(401,{error:"Giriş gerekli.",auth:"login"}),"login"],[reply(403,{error:"plan",auth:"plan"}),"plan"],[reply(403,{error:"yasak",auth:"forbidden"}),"forbidden"],[reply(429,{retryAfter:12}),"rate_limited"],[reply(502,{error:"server"}),"server"],[reply(404,"nf","text/plain"),"http"],[reply(200,"{bad","application/json"),"json"],[reply(200,{latest:{}}),"json"]];
  for (const [f,kind] of cases) assert.equal((await fetchFuturesView(f)).kind,kind);
