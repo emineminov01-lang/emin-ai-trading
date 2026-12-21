@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - agent-net-r-performance-panel-8e19
+      - main
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
