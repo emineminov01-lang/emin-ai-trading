@@ -55,7 +55,7 @@ export default featureOnly("signals", async (req: Request) => {
         rules: { tick: FUTURES_TICK, validityMs: VALIDITY_MS },
         now,
       },
-      { headers: { "Netlify-CDN-Cache-Control": "public, max-age=30, stale-while-revalidate=30", "Cache-Control": "no-cache" } },
+      { headers: { "Netlify-CDN-Cache-Control": "private, no-store", "Cache-Control": "private, no-store" } },
     );
   } catch (e: any) {
     console.error("futures endpoint failed:", e?.message ?? e);
