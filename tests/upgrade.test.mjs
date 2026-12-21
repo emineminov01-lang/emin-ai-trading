@@ -608,10 +608,17 @@ test("rate limit and duplicate POST guard", async () => {
   for (let i = 0; i < 5; i++) assert.equal(auth.rateLimited("k", 5, t + i), 0);
   assert.ok(auth.rateLimited("k", 5, t + 10) > 0);
   assert.equal(auth.rateLimited("k", 5, t + 61_000), 0, "window slides");
-  let release;
+  let release, markStarted;
   const slow = new Promise((r) => (release = r));
+  const started = new Promise((r) => (markStarted = r));
   const req = () => new Request("https://example.netlify.app/api/chart-ai/vision", { method: "POST" });
-  const first = auth.guarded("u1", req(), async () => (await slow, Response.json({ ok: true })));
+  const first = auth.guarded("u1", req(), async () => {
+    markStarted();
+    await slow;
+    return Response.json({ ok: true });
+  });
+  // Wait until the first request has acquired the in-flight guard before sending the duplicate.
+  await started;
   const second = await auth.guarded("u1", req(), async () => Response.json({ ok: true }));
   assert.equal(second.status, 409);
   release();

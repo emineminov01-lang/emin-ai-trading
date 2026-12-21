@@ -138,7 +138,9 @@ export function signalCenterHtml(view, tf, opts = {}) {
   const esc = opts.esc ?? defaultEsc;
   const date = opts.dateTR ?? defaultDate;
   const now = opts.now ?? Date.now();
-  if (!view) return `<div class="note warn">Vadeli sinyal servisine ulaşılamadı. Sinyal gösterilmiyor.</div>`;
+  // opts.message: why the futures view could not be loaded (see futures-load.js); opts.stale: the shown view is the
+  // last successful one and may be outdated.
+  if (!view) return `<div class="note warn">${opts.message ? esc(opts.message) : "Vadeli sinyal servisine ulaşılamadı. Sinyal gösterilmiyor."}</div>`;
   const rows = signalCenterRows(view, tf, opts.symbols, now);
   const tfLabel = tf === "15m" ? "15 dk" : tf === "1h" ? "1 saat" : tf;
   const count = (s) => rows.filter((r) => r.state === s).length;
@@ -171,7 +173,8 @@ export function signalCenterHtml(view, tf, opts = {}) {
 </tr>`;
     })
     .join("");
-  return `${notProvenHtml(view.report)}
+  const staleNote = opts.stale?.message ? `<div class="note warn stale-view">${esc(opts.stale.message)}</div>` : "";
+  return `${staleNote}${notProvenHtml(view.report)}
 <div class="note">Kaynak: sunucudaki vadeli sinyal motoru (Telegram'a giden sinyallerle aynı) · ${esc(src)} · ${tf === "15m" ? "15 dakika" : "1 saat"} · <span class="green">LONG ${count("LONG")}</span> · <span class="red">SHORT ${count("SHORT")}</span> · BEKLE ${count("BEKLE")}</div>
 <div class="scroll"><table class="compact">
 <thead><tr><th>Piyasa</th><th>Zaman dilimi</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>RSI · EMA · MACD · Hacim (son kapanan mum)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Son güncelleme</th><th>Not</th></tr></thead>

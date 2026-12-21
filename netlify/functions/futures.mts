@@ -8,6 +8,7 @@ import type { Config } from "@netlify/functions";
 import { liveFuturesView, readFuturesDoc, statsBundle, createFuturesApi, futuresPrice } from "../lib/futures.mts";
 import { FUTURES_SYMBOLS, FUTURES_TICK, VALIDITY_MS, auditFutures, performanceReport } from "../../public/js/futures.js";
 import { calibrationTable } from "../../public/js/signal-quality.js";
+import { panelPerformance } from "../../public/js/risk-filters.js";
 import { withLedger } from "../lib/store.mts";
 
 const STALE_MS = 12 * 60_000;
@@ -43,6 +44,10 @@ export default featureOnly("signals", async (req: Request) => {
         report: performanceReport(withLedger(doc.records, doc.ledger ?? [])),
         // Real results per quality-score bucket: how the confidence score relates to what really happened.
         calibration: calibrationTable(withLedger(doc.records, doc.ledger ?? [])),
+        // Gross / net R, commission and slippage apart, win rate, profit factor, max drawdown, research-filter "what if"
+        // groups and the Gemini verdict of every closed signal. Read only: computed from the stored records, nothing
+        // is filtered or written, and the live engine does not use these filters.
+        perf: panelPerformance(withLedger(doc.records, doc.ledger ?? [])),
         // Read-only consistency check of the stored futures records (nothing is changed).
         audit: auditFutures(doc.records, now),
         open: doc.records.filter((r) => r.status === "OPEN"),
@@ -50,7 +55,7 @@ export default featureOnly("signals", async (req: Request) => {
         rules: { tick: FUTURES_TICK, validityMs: VALIDITY_MS },
         now,
       },
-      { headers: { "Netlify-CDN-Cache-Control": "public, max-age=30, stale-while-revalidate=30", "Cache-Control": "no-cache" } },
+      { headers: { "Netlify-CDN-Cache-Control": "private, no-store", "Cache-Control": "private, no-store" } },
     );
   } catch (e: any) {
     console.error("futures endpoint failed:", e?.message ?? e);
