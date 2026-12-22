@@ -215,7 +215,7 @@ test("signal center: only BTC, ETH, XRP and SOL when asked; timeframe, indicator
     assert.match(html, /<th>Zaman dilimi<\/th>/);
     assert.match(html, /<th>Son güncelleme<\/th>/);
     assert.equal((html.match(new RegExp(`<td>${tf === "15m" ? "15 dk" : "1 saat"}</td>`, "g")) || []).length, 4);
-    assert.match(html, /RSI 58\.4<br>EMA 50\/200 <span class="green">101\.00 &gt; 99\.00<\/span><br>MACD <span class="green">0\.5000 &gt; 0\.2000<\/span><br>Hacim <span class="green">1\.50× ort\./);
+    assert.match(html, /RSI 58\.4<br>EMA 50\/200 <span class="green">101\.00 &gt; 99\.00<\/span><br>MACD çizgi <span class="green">0\.5000<\/span> · sinyal 0\.2000 · histogram <span class="green">\+0\.3000<\/span><br>Hacim <span class="green">1\.50× ort\./);
     assert.match(html, /RSI 41\.2<br>EMA 50\/200 <span class="red">99\.00 &lt; 101\.00<\/span>.*Hacim <span class="muted">0\.60× ort\./s);
     const rr = realRiskReward(sig());
     assert.ok(html.includes(`brüt ${rr.gross.map(fmtRR).join(" / ")} · komisyon + kayma %${rr.costPct.toFixed(2)} = ${rr.costR.toFixed(2)}R`));
