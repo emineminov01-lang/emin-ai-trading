@@ -2,7 +2,7 @@
 // Every value comes from the server's futures signal engine (GET /api/futures). This is the same engine whose
 // new signals are sent to Telegram. Nothing is recalculated in the browser. No order is placed, and nothing is
 // written anywhere.
-import { FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, costR, fmtFut, fmtRR, realRiskReward } from "./futures.js";
+import { FUTURES_COSTS, FUTURES_SYMBOLS, STATUS_LABEL, VALIDITY_LABEL, costR, fmtFut, fmtRR, netR, realRiskReward } from "./futures.js";
 import { marketTitle } from "./markets.js";
 import { fmtDateTime } from "./time.js";
 
@@ -118,17 +118,37 @@ function rrCostCell(x) {
 }
 
 const num = (v) => Number.isFinite(v);
+// One MACD notation for the whole panel: line, signal line and histogram (line − signal, as in engine.js). A signal
+// record stores only line and signal; its histogram is their difference.
+export function macdView(m) {
+  if (!m || !num(m.line) || !num(m.signal)) return null;
+  return { line: m.line, signal: m.signal, hist: num(m.hist) ? m.hist : m.line - m.signal, up: m.line > m.signal };
+}
+// MACD values as plain numbers, never in scientific notation: 4 significant digits (0.0000004000), one decimal from
+// 1,000 up (12,345.6). Below 1e-12 is floating-point noise and shown as 0.000. index.html caiMacd uses the same rules.
+export function macdNum(x, sign = false) {
+  if (!num(x)) return "—";
+  const a = Math.abs(x);
+  if (a < 1e-12) return "0.000";
+  const p = x.toPrecision(4);
+  const text = a >= 1000 ? x.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : p.includes("e") ? x.toFixed(3 - Number(p.split("e")[1])) : p;
+  return (sign && x > 0 ? "+" : "") + text;
+}
+export function macdHtml(m) {
+  const v = macdView(m);
+  if (!v) return "—";
+  const cls = v.up ? "green" : "red";
+  return `çizgi <span class="${cls}">${macdNum(v.line)}</span> · sinyal ${macdNum(v.signal)} · histogram <span class="${cls}">${macdNum(v.hist, true)}</span>`;
+}
 // RSI, EMA 50/200, MACD and volume of the engine's latest closed candle, as computed on the server.
 export function indicatorCell(symbol, a) {
   if (!a || ![a.e50, a.e200, a.rsi].every(num)) return '<span class="muted">—</span>';
   const up = a.e50 > a.e200;
-  const macdOk = a.macd && num(a.macd.line) && num(a.macd.signal);
-  const macdUp = macdOk && a.macd.line > a.macd.signal;
   const volX = num(a.volume) && a.avgVol > 0 ? a.volume / a.avgVol : null;
   return [
     `RSI ${a.rsi.toFixed(1)}`,
     `EMA 50/200 <span class="${up ? "green" : "red"}">${fmtFut(symbol, a.e50)} ${up ? "&gt;" : "&lt;"} ${fmtFut(symbol, a.e200)}</span>`,
-    macdOk ? `MACD <span class="${macdUp ? "green" : "red"}">${a.macd.line.toPrecision(4)} ${macdUp ? "&gt;" : "&lt;"} ${a.macd.signal.toPrecision(4)}</span>` : "MACD —",
+    `MACD ${macdHtml(a.macd)}`,
     `Hacim ${volX === null ? "—" : `<span class="${volX >= 1 ? "green" : "muted"}">${volX.toFixed(2)}× ort.</span>`}`,
   ].join("<br>");
 }
@@ -166,7 +186,7 @@ export function signalCenterHtml(view, tf, opts = {}) {
 <td class="num red">${stopLabel}</td>
 <td class="num">${x ? `${fmtFut(r.symbol, x.tp1)}${tick(r.hits, 0)} / ${fmtFut(r.symbol, x.tp2)}${tick(r.hits, 1)} / ${fmtFut(r.symbol, x.tp3)}${tick(r.hits, 2)}` : "—"}</td>
 <td class="num">${x ? rrCostCell(x) : "—"}</td>
-<td><small>${indicatorCell(r.symbol, r.indicators)}</small></td>
+<td><small>${r.indicators && Number.isFinite(r.candleCloseTime) ? `mum kapanışı <b>${date(r.candleCloseTime + 1)}</b><br>` : ""}${indicatorCell(r.symbol, r.indicators)}</small></td>
 <td>${when}</td>
 <td>${updated}</td>
 <td>${note}</td>
@@ -177,7 +197,7 @@ export function signalCenterHtml(view, tf, opts = {}) {
   return `${staleNote}${notProvenHtml(view.report)}
 <div class="note">Kaynak: sunucudaki vadeli sinyal motoru (Telegram'a giden sinyallerle aynı) · ${esc(src)} · ${tf === "15m" ? "15 dakika" : "1 saat"} · <span class="green">LONG ${count("LONG")}</span> · <span class="red">SHORT ${count("SHORT")}</span> · BEKLE ${count("BEKLE")}</div>
 <div class="scroll"><table class="compact">
-<thead><tr><th>Piyasa</th><th>Zaman dilimi</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>RSI · EMA · MACD · Hacim (son kapanan mum)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Son güncelleme</th><th>Not</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Zaman dilimi</th><th>Durum</th><th class="num">Giriş</th><th class="num">Stop Loss</th><th class="num">TP1 / TP2 / TP3</th><th class="num">R/R net (TP1 / TP2 / TP3)</th><th>FUTURES göstergeleri · güncel (son kapanan mum)</th><th>Sinyal zamanı · geçerlilik (Amsterdam)</th><th>Son güncelleme</th><th>Not</th></tr></thead>
 <tbody>${body}</tbody>
 </table></div>`;
 }
@@ -188,25 +208,39 @@ export function historyRows(history, filter = {}) {
   return list.filter((r) => (!filter.symbol || r.symbol === filter.symbol) && (!filter.tf || r.tf === filter.tf));
 }
 
+// Gross R, commission, slippage and net R of one closed signal. Existing figures only: the stored gross R, and the
+// engine's costR / netR (futures.js); commission and slippage are costR with the other cost set to zero.
+export function resultParts(x) {
+  return {
+    gross: num(x?.r) ? x.r : null,
+    fee: costR(x, { ...FUTURES_COSTS, slippagePct: 0 }),
+    slip: costR(x, { ...FUTURES_COSTS, feePct: 0 }),
+    net: netR(x),
+  };
+}
+const costText = (c) => (num(c) ? `−${c.toFixed(2)}R` : "—");
+
 export function historyHtml(history, filter = {}, opts = {}) {
   const esc = opts.esc ?? defaultEsc;
   const date = opts.dateTR ?? defaultDate;
   const rows = historyRows(history, filter);
-  if (!rows.length) return `<tr><td colspan="14" class="muted">${Array.isArray(history) && history.length ? "Bu filtreye uyan kapanmış sinyal yok." : "Henüz kapanmış sinyal yok."}</td></tr>`;
+  if (!rows.length) return `<tr><td colspan="17" class="muted">${Array.isArray(history) && history.length ? "Bu filtreye uyan kapanmış sinyal yok." : "Henüz kapanmış sinyal yok."}</td></tr>`;
   return rows
     .map((x) => {
       const dirCls = x.dir === "LONG" ? "buy" : "sell";
+      const p = resultParts(x);
       return `<tr>
 <td>${date(x.time)}</td><td>${esc(marketTitle(x.symbol))}</td><td>${esc(x.tf)}</td>
 <td><span class="tag ${dirCls}">${esc(x.dir)}</span></td>
+<td class="num col-gross ${rClass(p.gross)}">${rText(p.gross)}</td><td class="num red">${costText(p.fee)}</td><td class="num red">${costText(p.slip)}</td><td class="num col-net ${rClass(p.net)}"><b>${rText(p.net)}</b></td>
+<td>${esc(STATUS_LABEL[x.status] || x.status)}</td>
 <td class="num">${fmtFut(x.symbol, x.entry)}</td><td class="num">${fmtFut(x.symbol, x.sl)}</td>
 <td class="num">${fmtFut(x.symbol, x.tp1)}${tick(x.hits, 0)} / ${fmtFut(x.symbol, x.tp2)}${tick(x.hits, 1)} / ${fmtFut(x.symbol, x.tp3)}${tick(x.hits, 2)}</td>
 <td class="num">${rrCell(x)}</td>
 <td>${Number.isFinite(x.validUntil) ? date(x.validUntil) : "—"}</td>
 <td>${Number.isFinite(x.closedAt) ? date(x.closedAt) : "—"}</td>
 <td class="num">${fmtFut(x.symbol, x.exit)}</td>
-<td>${esc(STATUS_LABEL[x.status] || x.status)}</td>
-<td class="num ${rClass(x.r)}">${rText(x.r)}</td><td class="num ${rClass(x.r)}">${Number.isFinite(x.pnlPct) ? x.pnlPct.toFixed(2) : "—"}</td>
+<td class="num ${rClass(x.r)}">${Number.isFinite(x.pnlPct) ? x.pnlPct.toFixed(2) : "—"}</td>
 </tr>`;
     })
     .join("");
