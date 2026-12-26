@@ -214,3 +214,24 @@ test("long outage: a missing candle or mark price inside the paged history stops
     assert.equal(repo.db.cursor["V1|BTC"], B - H);
   }
 });
+
+
+test("funding catch-up starts at the first unprocessed candle and includes an older open position", async () => {
+  const data = recent();
+  const now = at(END - H);
+  const repo = memoryRepo();
+  const market = fixtureMarket(data, { now });
+  const cursor = END - 100 * H;
+  repo.db.cursor["V1|BTC"] = cursor;
+  repo.db.trades["open-btc"] = {
+    id: "open-btc", version: "V1", symbol: "BTC", dir: "LONG",
+    signalOpen: END - 120 * H, entryTime: END - 110 * H,
+    entry: 100, stop: 99, risk: 1, atr: 1, capped: false, status: "OPEN",
+  };
+  await runShadow({ now, market, repo });
+  const btcFunding = market.calls.find((x) => x[0] === "funding" && x[1] === "BTC");
+  assert.equal(btcFunding[2], END - 110 * H, "open position entry is earlier than the cursor");
+  const ethFunding = market.calls.find((x) => x[0] === "funding" && x[1] === "ETH");
+  assert.equal(ethFunding[2], cursor + H, "closed-history catch-up starts after the cursor");
+});
+
