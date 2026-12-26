@@ -38,9 +38,14 @@ async function fetchHour(symbol, hourOpen) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const raw = await res.json();
         if (!Array.isArray(raw)) throw new Error("invalid response");
-        return raw
+        const rows = raw
           .map((k) => [Number(k[0]), Number(k[1]), Number(k[2]), Number(k[3]), Number(k[4])])
-          .filter((r) => r[0] >= hourOpen && r[0] < hourOpen + 3_600_000 && r.every(Number.isFinite));
+          .filter((r) => r[0] >= hourOpen && r[0] < hourOpen + 3_600_000 && r.every(Number.isFinite))
+          .sort((a, b) => a[0] - b[0]);
+        if (rows.length !== 60 || rows.some((r, i) => r[0] !== hourOpen + i * 60_000)) {
+          throw new Error(`incomplete 1m hour: ${rows.length}/60`);
+        }
+        return rows;
       } catch (e) {
         last = e;
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -57,7 +62,7 @@ async function main() {
   const minutes = loadMinutes();
   let done = 0;
   let failed = 0;
-  const queue = missing.filter(([s, h]) => minutes?.[s]?.[h] === undefined);
+  const queue = missing.filter(([s, h]) => !Array.isArray(minutes?.[s]?.[h]) || minutes[s][h].length !== 60 || minutes[s][h].some((r, i) => r?.[0] !== h + i * 60_000));
   const CONCURRENCY = 8;
   async function worker() {
     while (queue.length) {
