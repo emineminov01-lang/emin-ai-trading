@@ -31,3 +31,41 @@ jobs:
         run: npm ci
       - name: Run test suite
         run: node --experimental-strip-types --test tests/*.test.mjs
+
+  research-4h:
+    name: 4h + daily research (BTC, ETH, XRP, SOL)
+    if: startsWith(github.head_ref, 'research/4h-daily-trend-protocol-')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+      - name: Run 4h study; fetch only missing public 1m candles if needed
+        shell: bash
+        run: |
+          set +e
+          node research/km3/run-4h.mjs
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            node -e 'const fs=require("node:fs"); const p="research/km3/results/missing-minutes.json"; if(!fs.existsSync(p) || JSON.parse(fs.readFileSync(p,"utf8")).length===0) process.exit(1)'
+            node research/km3/fetch-minutes.mjs
+            node research/km3/run-4h.mjs
+          fi
+      - name: Upload 4h research report and reproducibility data
+        uses: actions/upload-artifact@v4
+        with:
+          name: 4h-daily-research-${{ github.sha }}
+          path: |
+            research/km3/results-4h/REPORT.md
+            research/km3/results-4h/summary.json
+            research/km3/data/minutes.json.gz
+          if-no-files-found: error
+          retention-days: 30
