@@ -13,6 +13,7 @@
 import { FUTURES_TICK, TARGET_SHARES, newFuturesRecord, roundToTick, trackFutures } from "../../public/js/futures.js";
 import { minuteCandles } from "./data.mjs";
 import { decisionTime, trendAllows, trendAt } from "./daily-trend.mjs";
+import { trend4hAt } from "./four-hour-trend.mjs";
 import { H, SPEC } from "./spec.mjs";
 
 const PCT = (SPEC.costs.feePct + SPEC.costs.slippagePct) / 100;
@@ -220,9 +221,21 @@ function settleC(pos, funding, markOpenAt) {
 }
 
 // ------------------------------------------------------------------ variant filter
-export function accepts(variant, sig, btcDays) {
+export function accepts(variant, sig, btcDays, fourHourBars) {
   if (variant.system === "A" || variant.system === "A0") return { ok: true };
-  const trend = trendAt(btcDays, decisionTime(sig.signalOpen), variant.trend);
+  const decision = decisionTime(sig.signalOpen);
+  if (variant.system === "D") {
+    const h4 = trend4hAt(fourHourBars ?? [], decision, variant.fourHour);
+    if (h4 === null) return { ok: false, why: "TREND4H_NA" };
+    if (!trendAllows(h4, sig.dir)) return { ok: false, why: h4 === "NEUTRAL" ? "TREND4H_NEUTRAL" : "TREND4H_AGAINST" };
+    if (variant.daily) {
+      const d1 = trendAt(btcDays, decision, variant.daily);
+      if (d1 === null) return { ok: false, why: "TREND1D_NA" };
+      if (!trendAllows(d1, sig.dir)) return { ok: false, why: d1 === "NEUTRAL" ? "TREND1D_NEUTRAL" : "TREND1D_AGAINST" };
+    }
+    return { ok: true };
+  }
+  const trend = trendAt(btcDays, decision, variant.trend);
   if (trend === null) return { ok: false, why: "TREND_NA" };
   if (!trendAllows(trend, sig.dir)) return { ok: false, why: trend === "NEUTRAL" ? "TREND_NEUTRAL" : "TREND_AGAINST" };
   if (variant.system === "C") {
@@ -276,7 +289,7 @@ export function simulate(data, signals, variant, mode, ctx) {
     }
     const sig = byK.get(k);
     if (!sig) continue;
-    const acc = accepts(variant, sig, ctx.btcDays);
+    const acc = accepts(variant, sig, ctx.btcDays, ctx.fourHourBySymbol?.[symbol]);
     if (!acc.ok) {
       filtered[acc.why] = (filtered[acc.why] ?? 0) + 1;
       continue;
