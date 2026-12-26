@@ -13,7 +13,7 @@ const btcDays=dailyCandles(data.find(d=>d.symbol==="BTC").candles);
 const fourHourBySymbol=Object.fromEntries(data.map(d=>[d.symbol,fourHourCandles(d.candles)]));
 const minutes=loadMinutes();
 const markIdx=Object.fromEntries(data.map(d=>[d.symbol,new Map(d.marks.map((m,i)=>[m.openTime,i]))]));
-const ctx={btcDays,minutes,markIdx,fourHourBySymbol};
+const ctx={btcDays,minutes,markIdx,fourHourBySymbol,missing};
 const variants=[
  {id:"A",system:"A"},
  {id:"D4-T1",system:"D",fourHour:"T1"},
