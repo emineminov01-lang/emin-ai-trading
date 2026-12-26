@@ -274,3 +274,28 @@ test("Binance funding pagination reads every page and refuses a truncated 12-pag
   await assert.rejects(() => fullPages.funding("BTC", start), /exceeds 12 pages/);
   assert.equal(pages, 12, "never accepts a partial history beyond the page cap");
 });
+
+
+test("funding history failure leaves that symbol's cursor and records untouched", async () => {
+  const data = recent();
+  const now = at(END - H);
+  const repo = memoryRepo();
+  const cursor = END - 20 * H;
+  repo.db.cursor["V1|BTC"] = cursor;
+  const base = fixtureMarket(data, { now });
+  const market = {
+    ...base,
+    async funding(symbol, startTime) {
+      if (symbol === "BTC") throw new Error("funding history exceeds 12 pages");
+      return base.funding(symbol, startTime);
+    },
+  };
+  const result = await runShadow({ now, market, repo });
+  assert.equal(result.status, "PARTIAL");
+  assert.match(result.stats.symbols.BTC.error, /funding history exceeds 12 pages/);
+  assert.equal(repo.db.cursor["V1|BTC"], cursor, "BTC cursor must not skip the unpriced interval");
+  assert.equal(btcRecords(repo), 0, "BTC records must not be written without complete funding");
+  for (const symbol of ["ETH", "XRP", "SOL"]) {
+    assert.equal(repo.db.cursor[`V1|${symbol}`], END - 2 * H, `${symbol} can progress independently`);
+  }
+});
