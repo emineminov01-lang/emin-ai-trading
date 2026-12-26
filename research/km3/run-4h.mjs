@@ -35,6 +35,12 @@ for(const mode of ["M1","CONS"]){
    assertRiskLimits(positions,v.id);
   }
   trades[mode][v.id]=all;
+  metrics[mode][v.id]={
+   full:summarize(all),train:summarize(inPeriod(all,"train")),test:summarize(inPeriod(all,"test")),
+   coins:Object.fromEntries(data.map(d=>[d.symbol,summarize(inPeriod(all.filter(t=>t.symbol===d.symbol),"test"))])),
+  };
+ }
+}
   if(mode==="M1" && missing.size) {
    const missingList=[...missing].map(key=>{
     const [symbol,hourOpen]=key.split(":");
@@ -44,12 +50,6 @@ for(const mode of ["M1","CONS"]){
    writeFileSync(new URL("./results/missing-minutes.json",import.meta.url),JSON.stringify(missingList,null,2));
    throw new Error("Eksik 1m doğrulama verisi: "+missing.size+" saat. Liste results/missing-minutes.json dosyasına yazıldı; önce eksik 1m mumları tamamla.");
   }
-  metrics[mode][v.id]={
-   full:summarize(all),train:summarize(inPeriod(all,"train")),test:summarize(inPeriod(all,"test")),
-   coins:Object.fromEntries(data.map(d=>[d.symbol,summarize(inPeriod(all.filter(t=>t.symbol===d.symbol),"test"))])),
-  };
- }
-}
 for(const mode of ["M1","CONS"]) {
  for(const v of variants) {
   // A is unchanged control; every candidate uses identical 1h entries and exits.
