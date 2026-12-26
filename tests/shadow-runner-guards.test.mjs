@@ -224,6 +224,7 @@ test("funding catch-up starts at the first unprocessed candle and includes an ol
   const market = fixtureMarket(data, { now });
   const cursor = END - 100 * H;
   repo.db.cursor["V1|BTC"] = cursor;
+  repo.db.cursor["V1|ETH"] = cursor;
   repo.db.trades["open-btc"] = {
     id: "open-btc", version: "V1", symbol: "BTC", dir: "LONG",
     signalOpen: END - 120 * H, entryTime: END - 110 * H,
