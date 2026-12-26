@@ -7,6 +7,7 @@ import { loadAll } from "./shadow-fixture.mjs";
 import { cutData, fixtureMarket, memoryRepo, sliceFrom } from "./shadow-helpers.mjs";
 import { FETCH_LIMIT, MAX_CATCHUP_PAGES, hourlySequence, pagesFrom, runShadow } from "../netlify/shadow/runner.mts";
 import { W } from "../netlify/shadow/engine.mts";
+import { createMarketData } from "../netlify/shadow/market-data.mts";
 import { backtest } from "../netlify/shadow/backtest.mts";
 
 const H = 3600_000;
@@ -212,5 +213,90 @@ test("long outage: a missing candle or mark price inside the paged history stops
     const ok = await runShadow({ now: clock.now + 60_000, market, repo });
     assert.equal(ok.stats.symbols.BTC.error, null, `${name}: complete retry`);
     assert.equal(repo.db.cursor["V1|BTC"], B - H);
+  }
+});
+
+
+test("funding catch-up starts at the first unprocessed candle and includes an older open position", async () => {
+  const data = recent();
+  const now = at(END - H);
+  const repo = memoryRepo();
+  const market = fixtureMarket(data, { now });
+  const cursor = END - 100 * H;
+  repo.db.cursor["V1|BTC"] = cursor;
+  repo.db.cursor["V1|ETH"] = cursor;
+  repo.db.trades["open-btc"] = {
+    id: "open-btc", version: "V1", symbol: "BTC", dir: "LONG",
+    signalOpen: END - 120 * H, entryTime: END - 110 * H,
+    entry: 100, stop: 99, risk: 1, atr: 1, capped: false, status: "OPEN",
+  };
+  await runShadow({ now, market, repo });
+  const btcFunding = market.calls.find((x) => x[0] === "funding" && x[1] === "BTC");
+  assert.equal(btcFunding[2], END - 110 * H, "open position entry is earlier than the cursor");
+  const ethFunding = market.calls.find((x) => x[0] === "funding" && x[1] === "ETH");
+  assert.equal(ethFunding[2], cursor + H, "closed-history catch-up starts after the cursor");
+});
+
+
+
+test("Binance funding pagination reads every page and refuses a truncated 12-page history", async () => {
+  const start = Date.UTC(2025, 0, 1);
+  const calls = [];
+  let page = 0;
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    calls.push({ startTime: Number(u.searchParams.get("startTime")), limit: Number(u.searchParams.get("limit")) });
+    page++;
+    const rows = page === 1
+      ? Array.from({ length: 1000 }, (_, i) => ({ fundingTime: start + i * 8 * H, fundingRate: "0.0001", markPrice: "100" }))
+      : [{ fundingTime: start + 1000 * 8 * H, fundingRate: "0.0002", markPrice: "101" }];
+    return { ok: true, json: async () => rows };
+  };
+  const market = createMarketData(fetchImpl);
+  const all = await market.funding("BTC", start);
+  assert.equal(all.length, 1001);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].startTime, start);
+  assert.equal(calls[1].startTime, start + 999 * 8 * H + 1);
+  assert.ok(calls.every((x) => x.limit === 1000));
+
+  let pages = 0;
+  const fullPages = createMarketData(async () => {
+    pages++;
+    return {
+      ok: true,
+      json: async () => Array.from({ length: 1000 }, (_, i) => ({
+        fundingTime: start + ((pages - 1) * 1000 + i) * 8 * H,
+        fundingRate: "0.0001",
+        markPrice: "100",
+      })),
+    };
+  });
+  await assert.rejects(() => fullPages.funding("BTC", start), /exceeds 12 pages/);
+  assert.equal(pages, 12, "never accepts a partial history beyond the page cap");
+});
+
+
+test("funding history failure leaves that symbol's cursor and records untouched", async () => {
+  const data = recent();
+  const now = at(END - H);
+  const repo = memoryRepo();
+  const cursor = END - 20 * H;
+  repo.db.cursor["V1|BTC"] = cursor;
+  const base = fixtureMarket(data, { now });
+  const market = {
+    ...base,
+    async funding(symbol, startTime) {
+      if (symbol === "BTC") throw new Error("funding history exceeds 12 pages");
+      return base.funding(symbol, startTime);
+    },
+  };
+  const result = await runShadow({ now, market, repo });
+  assert.equal(result.status, "PARTIAL");
+  assert.match(result.stats.symbols.BTC.error, /funding history exceeds 12 pages/);
+  assert.equal(repo.db.cursor["V1|BTC"], cursor, "BTC cursor must not skip the unpriced interval");
+  assert.equal(btcRecords(repo), 0, "BTC records must not be written without complete funding");
+  for (const symbol of ["ETH", "XRP", "SOL"]) {
+    assert.equal(repo.db.cursor[`V1|${symbol}`], END - 2 * H, `${symbol} can progress independently`);
   }
 });

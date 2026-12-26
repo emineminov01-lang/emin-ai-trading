@@ -59,11 +59,12 @@ export function hourlySequence(list: any[], from: number, to: number, what: stri
 
 type Fetched = { symbol: string; candles: any[]; marks: any[]; funding: Funding[] } | { symbol: string; error: string };
 
-export async function fetchMarket(market: MarketData, now: number): Promise<Fetched[]> {
+export async function fetchMarket(market: MarketData, now: number, fundingStarts: Record<string, number> = {}): Promise<Fetched[]> {
   return Promise.all(
     SPEC.symbols.map(async (symbol) => {
       try {
-        const [candles, marks, funding] = await Promise.all([market.klines(symbol, FETCH_LIMIT), market.markKlines(symbol, FETCH_LIMIT), market.funding(symbol, now - FUNDING_LOOKBACK_MS)]);
+        const fundingStart = fundingStarts[symbol] ?? now - FUNDING_LOOKBACK_MS;
+        const [candles, marks, funding] = await Promise.all([market.klines(symbol, FETCH_LIMIT), market.markKlines(symbol, FETCH_LIMIT), market.funding(symbol, fundingStart)]);
         return { symbol, candles, marks, funding };
       } catch (e) {
         return { symbol, error: redact(e) };
@@ -177,7 +178,19 @@ export async function runShadow(opts: { now?: number; market?: MarketData; repo?
   let repo: ShadowRepo | undefined;
   try {
     repo = opts.repo ?? shadowRepo();
-    const fetched = await fetchMarket(market, now);
+    // Read the last committed cursor before fetching funding. During a catch-up, funding is needed from the
+    // first unprocessed candle (or the open position's entry) — not merely the last 72 hours.
+    const snapshot = await repo.read(SPEC.version);
+    const fundingStarts = Object.fromEntries(SPEC.symbols.map((symbol) => {
+      const cursor = snapshot.cursors[symbol];
+      const open = snapshot.trades.find((t) => t.symbol === symbol && t.status === "OPEN");
+      const start = Math.min(
+        cursor === undefined ? now - FUNDING_LOOKBACK_MS : cursor + H,
+        open?.entryTime ?? Infinity,
+      );
+      return [symbol, start];
+    }));
+    const fetched = await fetchMarket(market, now, fundingStarts);
     const res = await repo.transaction(async (tx) => {
       const s = await tx.strategy(SPEC.version);
       if (!s) await tx.insertStrategy(SPEC.version, SPEC_HASH, SPEC);

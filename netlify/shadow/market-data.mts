@@ -74,11 +74,25 @@ export function createMarketData(fetchImpl: typeof fetch = fetch): MarketData {
     markKlines: (s, limit) => candles("/fapi/v1/markPriceKlines", { symbol: `${s}USDT`, interval: "1h", limit }),
     markKlinesFrom: (s, startTime, limit) => candles("/fapi/v1/markPriceKlines", { symbol: `${s}USDT`, interval: "1h", startTime, limit }),
     async funding(s, startTime) {
-      const raw = await get("/fapi/v1/fundingRate", { symbol: `${s}USDT`, startTime, limit: 1000 });
-      if (!Array.isArray(raw)) throw new Error("invalid funding response");
-      return raw
-        .map((f: any) => ({ t: Number(f.fundingTime), rate: Number(f.fundingRate), mark: Number(f.markPrice) || null }))
-        .filter((f: any) => Number.isFinite(f.t) && Number.isFinite(f.rate));
+      // Binance caps each funding-rate response at 1,000 rows. Page forward so a long shadow catch-up
+      // does not silently omit historical funding events and overstate net R.
+      const all: Array<{ t: number; rate: number; mark: number | null }> = [];
+      let cursor = startTime;
+      for (let page = 0; page < 12; page++) {
+        const raw = await get("/fapi/v1/fundingRate", { symbol: `${s}USDT`, startTime: cursor, limit: 1000 });
+        if (!Array.isArray(raw)) throw new Error("invalid funding response");
+        const rows = raw
+          .map((f: any) => ({ t: Number(f.fundingTime), rate: Number(f.fundingRate), mark: Number(f.markPrice) || null }))
+          .filter((f: any) => Number.isFinite(f.t) && Number.isFinite(f.rate))
+          .sort((a, b) => a.t - b.t);
+        all.push(...rows);
+        if (raw.length < 1000) break;
+        const last = rows.at(-1)?.t;
+        if (last === undefined || last < cursor) throw new Error("funding pagination did not advance");
+        cursor = last + 1;
+        if (page === 11) throw new Error("funding history exceeds 12 pages; refusing incomplete catch-up");
+      }
+      return [...new Map(all.map((f) => [f.t, f])).values()].sort((a, b) => a.t - b.t);
     },
     source: () => used,
   };
