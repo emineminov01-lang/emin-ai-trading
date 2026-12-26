@@ -7,6 +7,7 @@ import { loadAll } from "./shadow-fixture.mjs";
 import { cutData, fixtureMarket, memoryRepo, sliceFrom } from "./shadow-helpers.mjs";
 import { FETCH_LIMIT, MAX_CATCHUP_PAGES, hourlySequence, pagesFrom, runShadow } from "../netlify/shadow/runner.mts";
 import { W } from "../netlify/shadow/engine.mts";
+import { createMarketData } from "../netlify/shadow/market-data.mts";
 import { backtest } from "../netlify/shadow/backtest.mts";
 
 const H = 3600_000;
@@ -235,3 +236,41 @@ test("funding catch-up starts at the first unprocessed candle and includes an ol
   assert.equal(ethFunding[2], cursor + H, "closed-history catch-up starts after the cursor");
 });
 
+
+
+test("Binance funding pagination reads every page and refuses a truncated 12-page history", async () => {
+  const start = Date.UTC(2025, 0, 1);
+  const calls = [];
+  let page = 0;
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    calls.push({ startTime: Number(u.searchParams.get("startTime")), limit: Number(u.searchParams.get("limit")) });
+    page++;
+    const rows = page === 1
+      ? Array.from({ length: 1000 }, (_, i) => ({ fundingTime: start + i * 8 * H, fundingRate: "0.0001", markPrice: "100" }))
+      : [{ fundingTime: start + 1000 * 8 * H, fundingRate: "0.0002", markPrice: "101" }];
+    return { ok: true, json: async () => rows };
+  };
+  const market = createMarketData(fetchImpl);
+  const all = await market.funding("BTC", start);
+  assert.equal(all.length, 1001);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].startTime, start);
+  assert.equal(calls[1].startTime, start + 999 * 8 * H + 1);
+  assert.ok(calls.every((x) => x.limit === 1000));
+
+  let pages = 0;
+  const fullPages = createMarketData(async () => {
+    pages++;
+    return {
+      ok: true,
+      json: async () => Array.from({ length: 1000 }, (_, i) => ({
+        fundingTime: start + ((pages - 1) * 1000 + i) * 8 * H,
+        fundingRate: "0.0001",
+        markPrice: "100",
+      })),
+    };
+  });
+  await assert.rejects(() => fullPages.funding("BTC", start), /exceeds 12 pages/);
+  assert.equal(pages, 12, "never accepts a partial history beyond the page cap");
+});
