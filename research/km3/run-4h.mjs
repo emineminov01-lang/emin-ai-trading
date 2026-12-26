@@ -34,6 +34,7 @@ for(const mode of ["M1","CONS"]){
    assertRiskLimits(positions,v.id);
   }
   trades[mode][v.id]=all;
+  if(mode==="M1" && missing.size) throw new Error("Eksik 1m doğrulama verisi: "+missing.size+" saat. Sonuç yazılmadı; önce eksik 1m mumları tamamla.");
   metrics[mode][v.id]={
    full:summarize(all),train:summarize(inPeriod(all,"train")),test:summarize(inPeriod(all,"test")),
    coins:Object.fromEntries(data.map(d=>[d.symbol,summarize(inPeriod(all.filter(t=>t.symbol===d.symbol),"test"))])),
@@ -61,12 +62,13 @@ for(const id of hypotheses){
   const x=metrics[mode][id].test, a=metrics[mode].A.test;
   const ci=stats[id][mode];
   const coins=Object.values(metrics[mode][id].coins).filter(s=>s.totalNetR>0).length;
+  const trainCoins=data.filter(d=>summarize(inPeriod(trades[mode][id].filter(t=>t.symbol===d.symbol),"train")).totalNetR>0).length;
   decisions[id][mode]={
    min200:x.n>=SPEC.decision.minTrades,
    significant:ci.lo>0&&(mode!=="M1"||stats[id].holmP<0.05),
    positive2x:x.total2x>0,
    drawdownAtMostControl:x.maxDDR<=a.maxDDR,
-   atLeast3CoinsPositive:coins>=3,
+   atLeast3CoinsPositive:coins>=3 && trainCoins>=3,
    positiveTrain:metrics[mode][id].train.totalNetR>0,
    positiveTest:x.totalNetR>0,
   };
