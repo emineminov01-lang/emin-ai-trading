@@ -13,6 +13,7 @@ const btcDays=dailyCandles(data.find(d=>d.symbol==="BTC").candles);
 const fourHourBySymbol=Object.fromEntries(data.map(d=>[d.symbol,fourHourCandles(d.candles)]));
 const minutes=loadMinutes();
 const markIdx=Object.fromEntries(data.map(d=>[d.symbol,new Map(d.marks.map((m,i)=>[m.openTime,i]))]));
+const missing=new Set();
 const ctx={btcDays,minutes,markIdx,fourHourBySymbol,missing};
 const variants=[
  {id:"A",system:"A"},
@@ -22,7 +23,7 @@ const variants=[
  {id:"D4-T2-D1-T1",system:"D",fourHour:"T2",daily:"T1"},
 ];
 const signals=Object.fromEntries(data.map(d=>[d.symbol,signalCandidates(d).signals]));
-const trades={M1:{},CONS:{}}, metrics={M1:{},CONS:{}}, missing=new Set();
+const trades={M1:{},CONS:{}}, metrics={M1:{},CONS:{}};
 for(const mode of ["M1","CONS"]){
  for(const v of variants){
   const all=[];
@@ -34,7 +35,15 @@ for(const mode of ["M1","CONS"]){
    assertRiskLimits(positions,v.id);
   }
   trades[mode][v.id]=all;
-  if(mode==="M1" && missing.size) throw new Error("Eksik 1m doğrulama verisi: "+missing.size+" saat. Sonuç yazılmadı; önce eksik 1m mumları tamamla.");
+  if(mode==="M1" && missing.size) {
+   const missingList=[...missing].map(key=>{
+    const [symbol,hourOpen]=key.split(":");
+    return [symbol,Number(hourOpen)];
+   });
+   mkdirSync(new URL("./results/",import.meta.url),{recursive:true});
+   writeFileSync(new URL("./results/missing-minutes.json",import.meta.url),JSON.stringify(missingList,null,2));
+   throw new Error("Eksik 1m doğrulama verisi: "+missing.size+" saat. Liste results/missing-minutes.json dosyasına yazıldı; önce eksik 1m mumları tamamla.");
+  }
   metrics[mode][v.id]={
    full:summarize(all),train:summarize(inPeriod(all,"train")),test:summarize(inPeriod(all,"test")),
    coins:Object.fromEntries(data.map(d=>[d.symbol,summarize(inPeriod(all.filter(t=>t.symbol===d.symbol),"test"))])),
