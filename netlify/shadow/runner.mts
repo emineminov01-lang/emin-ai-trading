@@ -184,9 +184,10 @@ export async function runShadow(opts: { now?: number; market?: MarketData; repo?
     const fundingStarts = Object.fromEntries(SPEC.symbols.map((symbol) => {
       const cursor = snapshot.cursors[symbol];
       const open = snapshot.trades.find((t) => t.symbol === symbol && t.status === "OPEN");
-      const start = cursor === undefined
-        ? now - FUNDING_LOOKBACK_MS
-        : Math.min(cursor + H, open?.entryTime ?? Infinity);
+      const start = Math.min(
+        cursor === undefined ? now - FUNDING_LOOKBACK_MS : cursor + H,
+        open?.entryTime ?? Infinity,
+      );
       return [symbol, start];
     }));
     const fetched = await fetchMarket(market, now, fundingStarts);
