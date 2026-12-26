@@ -172,23 +172,35 @@ export function sqlRepo(db: { pool: any } = getDatabase()): ShadowRepo {
       return num(rows[0]?.t);
     },
     async read(version) {
-      const [strategy, trades, counts, signals, runs, cursors] = await Promise.all([
-        pool.query("SELECT version, spec_hash, EXTRACT(EPOCH FROM created_at) * 1000 AS created FROM shadow_strategy WHERE version = $1", [version]),
-        pool.query("SELECT * FROM shadow_trades WHERE version = $1 ORDER BY entry_time", [version]),
-        pool.query("SELECT outcome, count(*)::int AS n FROM shadow_signals WHERE version = $1 GROUP BY outcome", [version]),
-        pool.query("SELECT * FROM shadow_signals WHERE version = $1 ORDER BY signal_open DESC LIMIT 100", [version]),
-        pool.query("SELECT *, EXTRACT(EPOCH FROM started_at) * 1000 AS s, EXTRACT(EPOCH FROM finished_at) * 1000 AS f FROM shadow_runs WHERE version = $1 ORDER BY id DESC LIMIT 30", [version]),
-        pool.query("SELECT symbol, last_candle_open FROM shadow_cursor WHERE version = $1", [version]),
-      ]);
-      const s = strategy.rows[0];
-      return {
-        strategy: s ? { version: s.version, specHash: s.spec_hash, createdAt: Number(s.created) } : null,
-        trades: trades.rows.map(rowToTrade) as any,
-        signalCounts: Object.fromEntries(counts.rows.map((r: any) => [r.outcome, Number(r.n)])),
-        signals: signals.rows.map((r: any) => ({ version: r.version, symbol: r.symbol, signalOpen: Number(r.signal_open), dir: r.dir, outcome: r.outcome, reasons: r.reasons ?? [], detail: r.detail ?? {} })),
-        runs: runs.rows.map((r: any) => ({ version: r.version, trigger: r.trigger, startedAt: Number(r.s), finishedAt: Number(r.f), status: r.status, stats: r.stats ?? {}, error: r.error })),
-        cursors: Object.fromEntries(cursors.rows.map((r: any) => [r.symbol, Number(r.last_candle_open)])),
-      };
+      // Keep cursor and open-position rows on one MVCC snapshot. The shadow runner uses this
+      // pair to choose funding history; separate pool queries could straddle a concurrent commit.
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const [strategy, trades, counts, signals, runs, cursors] = await Promise.all([
+          client.query("SELECT version, spec_hash, EXTRACT(EPOCH FROM created_at) * 1000 AS created FROM shadow_strategy WHERE version = $1", [version]),
+          client.query("SELECT * FROM shadow_trades WHERE version = $1 ORDER BY entry_time", [version]),
+          client.query("SELECT outcome, count(*)::int AS n FROM shadow_signals WHERE version = $1 GROUP BY outcome", [version]),
+          client.query("SELECT * FROM shadow_signals WHERE version = $1 ORDER BY signal_open DESC LIMIT 100", [version]),
+          client.query("SELECT *, EXTRACT(EPOCH FROM started_at) * 1000 AS s, EXTRACT(EPOCH FROM finished_at) * 1000 AS f FROM shadow_runs WHERE version = $1 ORDER BY id DESC LIMIT 30", [version]),
+          client.query("SELECT symbol, last_candle_open FROM shadow_cursor WHERE version = $1", [version]),
+        ]);
+        await client.query("COMMIT");
+        const s = strategy.rows[0];
+        return {
+          strategy: s ? { version: s.version, specHash: s.spec_hash, createdAt: Number(s.created) } : null,
+          trades: trades.rows.map(rowToTrade) as any,
+          signalCounts: Object.fromEntries(counts.rows.map((r: any) => [r.outcome, Number(r.n)])),
+          signals: signals.rows.map((r: any) => ({ version: r.version, symbol: r.symbol, signalOpen: Number(r.signal_open), dir: r.dir, outcome: r.outcome, reasons: r.reasons ?? [], detail: r.detail ?? {} })),
+          runs: runs.rows.map((r: any) => ({ version: r.version, trigger: r.trigger, startedAt: Number(r.s), finishedAt: Number(r.f), status: r.status, stats: r.stats ?? {}, error: r.error })),
+          cursors: Object.fromEntries(cursors.rows.map((r: any) => [r.symbol, Number(r.last_candle_open)])),
+        };
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
     },
   };
 }
