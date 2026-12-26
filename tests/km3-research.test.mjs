@@ -330,3 +330,20 @@ test("metrics: drawdown, profit factor, Holm and bootstrap behave as defined", (
   assert.ok(b.lo > 0 && b.p < 0.05);
   assert.equal(TARGET_SHARES.length, 3);
 });
+
+// ------------------------------------------------------------------ 4h trend: complete UTC blocks and no look-ahead
+import { fourHourCandles, trend4hAt } from "../research/km3/four-hour-trend.mjs";
+test("4h trend only uses complete UTC-aligned blocks that have closed", () => {
+  const rows=[];
+  for(let h=0;h<40;h++) rows.push(candle(h*H,100+h,101+h,99+h,100+h));
+  const bars=fourHourCandles(rows);
+  assert.equal(bars.length,10);
+  assert.equal(trend4hAt(bars,32*H-1,"T1"),null);
+  assert.equal(trend4hAt(bars,32*H,"T1"),"UP");
+  assert.equal(trend4hAt(bars,33*H,"T1"),"UP");
+  assert.equal(trend4hAt(bars,33*H,"T2"),"UP");
+  assert.equal(trend4hAt(bars,40*H,"T1"),"UP");
+  assert.equal(fourHourCandles(rows.slice(0,-1)).length,9);
+  const gap=rows.filter(x=>x.openTime!==5*H);
+  assert.ok(!fourHourCandles(gap).some(x=>x.openTime===4*H));
+});
